@@ -2228,9 +2228,16 @@ do
         -- per-costume presets: what the player wears (uuepbs_costumes.lua), reported once it settles
         if e.key == PLAYER_KEY and late.costume and #built > 0 then
             late.costume:observe(e.comps, os.clock() * 1000.0)
+            -- the sculpted meshes are watched already (watch_characters); the rest of the costume here
+            local sculpted = {}
+            for _, r in ipairs(built) do
+                sculpted[r.comp] = true
+            end
             late.costumeWatch = {}
             for _, c in ipairs(late.costume.watch) do
-                late.costumeWatch[#late.costumeWatch + 1] = { comp = c, full = full_name(c), mesh = mesh_prop(c) }
+                if not sculpted[c] then
+                    late.costumeWatch[#late.costumeWatch + 1] = { comp = c, full = full_name(c), mesh = mesh_prop(c) }
+                end
             end
         end
         if e.key == PLAYER_KEY and not bodiless.said and (Profile.Target or "") == "" then

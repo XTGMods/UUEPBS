@@ -14,7 +14,8 @@
 -- A costume is reported once it has stayed the same for a moment (games swap meshes in steps).
 local C = {}
 
-C.DEFAULT_IGNORE = { "face", "head", "hair", "eye", "teeth", "tongue", "lash", "brow", "weapon", "wpn" }
+-- accessories ("ACC_EAR_13M", "SBAccSlot1") and weapons ("CH_W_Sword_01") are swapped on their own, not with the costume
+C.DEFAULT_IGNORE = { "face", "head", "hair", "eye", "teeth", "tongue", "lash", "brow", "weapon", "wpn", "_w_", "sword", "acc_", "accslot" }
 C.SETTLE_MS = 1500
 
 local function lower_list(list)

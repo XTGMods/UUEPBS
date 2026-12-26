@@ -38,6 +38,8 @@ return {
     -- updated costume mod is offered its old preset with one click. Face, head, hair, eye and weapon
     -- meshes are not part of a costume; a game profile can change that with
     -- "CostumeIgnore": ["face", "hair"] or name the costume meshes with "CostumeMeshes": ["Body", "Suit"].
+    -- A costume without a preset of its own resets the player's sliders, unless "Persistent sliders" is
+    -- ticked in the Presets tab (then the sliders stay through every costume change).
     CostumePresets = true,
 
     -- How the slider window is drawn:

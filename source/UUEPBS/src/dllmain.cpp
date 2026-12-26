@@ -1032,7 +1032,7 @@ namespace
                 uuepbs::looks::keep_when_absent(morphs, reg.morphs_of(uuepbs::kPlayerActor));
                 reg.replace_edits_of(uuepbs::kPlayerActor, {});
                 reg.replace_morphs_of(uuepbs::kPlayerActor, std::move(morphs));
-                uuepbs::ui::post_message("Costume " + costume.label + ": no preset of its own, sliders reset");
+                uuepbs::ui::post_message("Costume " + costume.label + ": no preset linked, sliders reset (Presets tab: Persistent sliders keeps them)");
             }
             else if (a.kind == Kind::Ask)
             {
@@ -1044,7 +1044,7 @@ namespace
             }
         }
 
-        // ubs costume [link <preset> | unlink]: what the player wears and the preset it loads; links the costume.
+        // ubs costume [link <preset> | unlink | persistent on|off]: what the player wears and the preset it loads; links the costume.
         std::string costume_command(const std::string& argument)
         {
             if (!m_costumes.ready())
@@ -1068,6 +1068,13 @@ namespace
                 }
                 text = m_costumes.link(*cur, rest) ? "'" + rest + "' now loads whenever " + name + " is put on" : "could not write " + uuepbs::path_to_utf8(m_costumes.file());
             }
+            else if (verb == "persistent")
+            {
+                const bool on = fold_arg(rest) != "off";
+                text = !m_costumes.set_persistent(on) ? "could not write " + uuepbs::path_to_utf8(m_costumes.file())
+                       : on ? std::string("persistent sliders on: they stay through every costume without a preset of its own")
+                            : std::string("persistent sliders off: a costume without a preset of its own resets the sliders");
+            }
             else if (verb == "unlink")
             {
                 text = m_costumes.unlink(cur->key) ? name + " no longer loads a preset" : name + " has no preset linked";
@@ -1079,8 +1086,9 @@ namespace
                 text = "costume: " + name + " (" + cur->key + ", meshes " + cur->meshes + ")\n";
                 text += own    ? "loads preset " + own->preset
                         : like ? "changed since preset " + like->preset + " was linked (Presets tab > This costume: Use its preset)"
-                               : std::string("no preset linked; other costumes: ") + uuepbs::CostumePresets::others_name(m_costumes.others()) +
-                                     (m_costumes.others() == uuepbs::CostumePresets::Others::Preset ? " " + m_costumes.others_preset() : std::string());
+                        : m_costumes.persistent() ? std::string("no preset linked; persistent sliders: they stay as they are")
+                                                  : std::string("no preset linked; other costumes: ") + uuepbs::CostumePresets::others_name(m_costumes.others()) +
+                                                        (m_costumes.others() == uuepbs::CostumePresets::Others::Preset ? " " + m_costumes.others_preset() : std::string());
                 text += "\n" + std::to_string(m_costumes.links().size()) + " costume(s) linked";
                 return text;
             }

@@ -92,6 +92,13 @@ check(t:costume_of(wearing(comp("Body", bigger), comp("Shoes", shoes))).key ~= a
 local suit2 = mesh("/Game/Eve/CH_P_EVE_12.CH_P_EVE_12", { "Skin", "Suit" }, { morphs = 3 })
 local o = t:costume_of(wearing(comp("Body", suit2), comp("Shoes", shoes)))
 check(o.path ~= a.path and o.key ~= a.key, "another outfit: both keys change")
+-- Stellar Blade: earrings in an accessory slot and the sword come and go without a costume change
+local ear = mesh("/Game/Acc/ACC_EAR_13M.ACC_EAR_13M", { "Metal" })
+local ear2 = mesh("/Game/Acc/ACC_EAR_02M.ACC_EAR_02M", { "Metal" })
+local blade = mesh("/Game/Weapon/CH_W_Sword_01.CH_W_Sword_01", { "Metal" })
+local eared = t:costume_of(wearing(comp("CharacterMesh0", suit), comp("SBAccSlot1", ear), comp("SBSkeletalMeshComponent_2147480877", blade)))
+local eared2 = t:costume_of(wearing(comp("CharacterMesh0", suit), comp("SBAccSlot1", ear2)))
+check(eared.meshes == "CH_P_EVE_08" and eared.key == eared2.key, "accessories and weapons are not part of a costume: " .. eared.meshes)
 -- nothing that counts: no costume
 check(t:costume_of(wearing(comp("Face", face), comp("Hair", hair))) == nil and t:costume_of({}) == nil, "no costume meshes, no costume")
 

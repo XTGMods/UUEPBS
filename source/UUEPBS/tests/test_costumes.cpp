@@ -53,11 +53,16 @@ static void test_file()
     CHECK(back.others == CostumePresets::Others::Preset && back.others_preset == "Athletic" && back.last == "k1");
     CHECK(CostumePresets::serialize(back) == text);
     CostumePresets::Data empty;
-    CHECK(CostumePresets::parse(CostumePresets::serialize(empty), back) && back.links.empty() && back.others == CostumePresets::Others::Keep);
+    CHECK(CostumePresets::parse(CostumePresets::serialize(empty), back) && back.links.empty() && back.others == CostumePresets::Others::Reset &&
+          !back.persistent);
+    CostumePresets::Data kept;
+    kept.persistent = true;
+    CHECK(CostumePresets::parse(CostumePresets::serialize(kept), back) && back.persistent);
     CHECK(!CostumePresets::parse("{ \"presets\": {} }", back)); // another file
     CHECK(!CostumePresets::parse("not json", back));
     // "others": "preset" without a preset means keep; unknown words too
-    CHECK(CostumePresets::parse("{ \"costumes\": {}, \"others\": \"preset\" }", back) && back.others == CostumePresets::Others::Keep);
+    CHECK(CostumePresets::parse("{ \"costumes\": {}, \"others\": \"preset\" }", back) && back.others == CostumePresets::Others::Reset);
+    CHECK(CostumePresets::parse("{ \"costumes\": {}, \"others\": \"keep\" }", back) && back.persistent); // an earlier build's "keep"
     CHECK(CostumePresets::parse("\xEF\xBB\xBF{ \"costumes\": {}, \"others\": \"RESET\" }", back) && back.others == CostumePresets::Others::Reset);
 }
 
@@ -75,9 +80,10 @@ static void test_links(const fs::path& presets)
     c.set_presets_folder(presets);
     CHECK(c.ready() && c.file() == presets / "_library" / "costumes.json");
 
-    // nothing linked yet: sliders kept, the costume is known
+    // nothing linked yet, persistent sliders off (the default): the sliders are reset; the costume is known
+    CHECK(!c.persistent());
     auto a = c.wear(kSuit, true);
-    CHECK(a.kind == Kind::None && a.text.find("no preset linked") != std::string::npos);
+    CHECK(a.kind == Kind::Reset && a.text.find("persistent sliders off") != std::string::npos);
     CHECK(c.current() && c.current()->key == kSuit.key);
     CHECK(c.wear(kSuit, true).kind == Kind::None && c.wear(kSuit, true).text.empty()); // the same costume again: silent
 
@@ -86,7 +92,7 @@ static void test_links(const fs::path& presets)
     CHECK(shelf.list().empty()); // the link file is not a preset
 
     // another costume, then the linked one: its preset loads
-    CHECK(c.wear(kSwim, true).kind == Kind::None);
+    CHECK(c.wear(kSwim, true).kind == Kind::Reset);
     a = c.wear(kSuit, true);
     CHECK(a.kind == Kind::Load && a.preset == "Curvy");
 
@@ -101,13 +107,20 @@ static void test_links(const fs::path& presets)
     CHECK(c.adopt(kSuitMod));
     CHECK(c.link_of(kSuitMod.key) && c.link_of(kSuitMod.key)->preset == "Curvy" && !c.link_of(kSuit.key));
     CHECK(c.links().size() == 1);
-    CHECK(c.wear(kSwim, true).kind == Kind::None);
+    CHECK(c.wear(kSwim, true).kind == Kind::Reset);
     CHECK(c.wear(kSuitMod, true).kind == Kind::Load);
     // the vanilla costume now only matches by path
     CHECK(c.wear(kSuit, true).kind == Kind::Ask);
     // linking both versions is possible too
     CHECK(c.link(kSuit, "Petite"));
-    CHECK(c.wear(kSwim, true).kind == Kind::None && c.wear(kSuit, true).preset == "Petite" && c.wear(kSuitMod, true).preset == "Curvy");
+    CHECK(c.wear(kSwim, true).kind == Kind::Reset && c.wear(kSuit, true).preset == "Petite" && c.wear(kSuitMod, true).preset == "Curvy");
+
+    // persistent sliders: costumes without a preset keep the sliders; linked ones still load theirs; a changed one asks
+    CHECK(c.set_persistent(true) && c.persistent());
+    a = c.wear(kSwim, true);
+    CHECK(a.kind == Kind::None && a.text.find("persistent") != std::string::npos);
+    CHECK(c.wear(kSuit, true).kind == Kind::Load && c.wear(kCoat, true).kind == Kind::None);
+    CHECK(c.set_persistent(false) && !c.persistent());
 
     // costumes without a preset: reset, or one preset
     CHECK(c.set_others(CostumePresets::Others::Reset));
@@ -126,7 +139,7 @@ static void test_links(const fs::path& presets)
     // the file holds it all; a new run reads it back
     CostumePresets again;
     again.set_presets_folder(presets);
-    CHECK(again.links().size() == 1 && again.others() == CostumePresets::Others::Preset && again.others_preset() == "Athletic");
+    CHECK(again.links().size() == 1 && again.others() == CostumePresets::Others::Preset && again.others_preset() == "Athletic" && !again.persistent());
     // the costume worn when the game was left, first thing: the session's sliders stay ...
     a = again.wear(kSuitMod, true);
     CHECK(a.kind == Kind::None && a.text.find("worn last time") != std::string::npos);
@@ -142,7 +155,7 @@ static void test_links(const fs::path& presets)
     // a deleted preset drops its links and "others"
     CHECK(c.link(kSwim, "athletic"));
     CHECK(c.forget_preset("ATHLETIC") == 1);
-    CHECK(c.links().size() == 1 && c.others() == CostumePresets::Others::Keep && c.others_preset().empty());
+    CHECK(c.links().size() == 1 && c.others() == CostumePresets::Others::Reset && c.others_preset().empty());
     CHECK(c.forget_preset("nothing") == 0);
 
     // hand edits to the file are picked up

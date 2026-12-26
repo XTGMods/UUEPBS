@@ -695,7 +695,12 @@ local function settle()
     for _ = 1, 100 do loop() end -- 40 s of game time
 end
 local k2First = drvActor._k2
+-- per-costume presets: no costume is reported while the game may still be finishing the player (settle checks,
+-- up to 30 s: Stellar Blade shows the default suit for a while as a save loads), then it is
+for _ = 1, 30 do loop() end -- 12 s
+check(not (read(work .. "/native/bridge_in.txt") or ""):find("\ncostume\t"), "no costume reported while the player settles")
 settle()
+check(mode ~= "gon" or (read(work .. "/native/bridge_in.txt") or ""):find("\ncostume\t%x+\t%x+\t"), "costume reported once the player settled")
 joined = table.concat(printed, "")
 if brokenLookup then
     check(scanCalls <= 1 + 5, "settling re-collects through the world search at most once per step: " .. scanCalls)

@@ -77,15 +77,7 @@ namespace uuepbs
 
     const char* CostumePresets::others_name(Others mode)
     {
-        switch (mode)
-        {
-        case Others::Reset:
-            return "reset";
-        case Others::Preset:
-            return "preset";
-        default:
-            return "keep";
-        }
+        return mode == Others::Preset ? "preset" : "reset";
     }
 
     std::string CostumePresets::serialize(const Data& data)
@@ -104,6 +96,7 @@ namespace uuepbs
                    ", \"preset\": " + quote(l.preset) + " }";
         }
         out += first ? "},\n" : "\n  },\n";
+        out += std::string("  \"persistent\": ") + (data.persistent ? "true" : "false") + ",\n";
         out += "  \"others\": " + quote(others_name(data.others)) + ",\n";
         out += "  \"others_preset\": " + quote(data.others_preset) + ",\n";
         out += "  \"last\": " + quote(data.last) + "\n}\n";
@@ -142,12 +135,14 @@ namespace uuepbs
             }
         }
         const std::string others = fold_case(text_of(root.find("others")));
-        out.others = others == "reset" ? Others::Reset : others == "preset" ? Others::Preset : Others::Keep;
+        out.others = others == "preset" ? Others::Preset : Others::Reset;
         out.others_preset = text_of(root.find("others_preset"));
         if (out.others == Others::Preset && out.others_preset.empty())
         {
-            out.others = Others::Keep;
+            out.others = Others::Reset;
         }
+        const JsonValue* persistent = root.find("persistent");
+        out.persistent = (persistent && persistent->kind == JsonValue::Kind::Bool && persistent->boolean) || others == "keep";
         out.last = text_of(root.find("last"));
         return true;
     }
@@ -255,20 +250,20 @@ namespace uuepbs
                      " was linked to it (a mod update or a replacer?): Presets tab > This costume can use it again";
             return a;
         }
-        switch (m_data.others)
+        if (m_data.persistent)
         {
-        case Others::Reset:
-            a.kind = Action::Kind::Reset;
-            a.text = "costume " + shown(c) + ": no preset of its own, sliders reset";
-            break;
-        case Others::Preset:
+            a.text = "costume " + shown(c) + ": no preset linked, sliders kept (persistent sliders)";
+        }
+        else if (m_data.others == Others::Preset)
+        {
             a.kind = Action::Kind::Load;
             a.preset = m_data.others_preset;
             a.text = "costume " + shown(c) + ": no preset of its own, the preset for other costumes " + a.preset;
-            break;
-        default:
-            a.text = "costume " + shown(c) + ": no preset linked, sliders kept";
-            break;
+        }
+        else
+        {
+            a.kind = Action::Kind::Reset;
+            a.text = "costume " + shown(c) + ": no preset of its own, sliders reset (persistent sliders off)";
         }
         return a;
     }
@@ -389,6 +384,24 @@ namespace uuepbs
         return write_locked();
     }
 
+    bool CostumePresets::persistent() const
+    {
+        std::lock_guard guard(m_lock);
+        return m_data.persistent;
+    }
+
+    bool CostumePresets::set_persistent(bool on)
+    {
+        std::lock_guard guard(m_lock);
+        if (m_file.empty())
+        {
+            return false;
+        }
+        reload_locked();
+        m_data.persistent = on;
+        return write_locked();
+    }
+
     size_t CostumePresets::forget_preset(const std::string& preset)
     {
         std::lock_guard guard(m_lock);
@@ -409,7 +422,7 @@ namespace uuepbs
         const bool others = m_data.others == Others::Preset && same_preset(m_data.others_preset, preset);
         if (others)
         {
-            m_data.others = Others::Keep;
+            m_data.others = Others::Reset;
             m_data.others_preset.clear();
         }
         if (gone || others)

@@ -168,6 +168,8 @@ local BuiltInProfiles = {
         SameSkeletonOnly = true,
         Hook = { Slot = 303, Buffers = "0x5A8", ReadIndex = "0x674" },
         Features = { SceneCopyWatchNew = false },
+        -- per-costume presets: the suit is the body mesh; hair, earrings, the hair pin and the sword come and go on their own
+        CostumeMeshes = { "CharacterMesh0" },
     },
 }
 
@@ -2272,6 +2274,12 @@ do
         end
     end
 
+    -- per-costume presets: the player is still being finished by the game (settle checks, up to 30 s after it
+    -- appears: Stellar Blade shows the default suit for ~20 s while a save loads), so no costume is reported yet
+    late.player_settling = function()
+        return settles[PLAYER_KEY] ~= nil
+    end
+
     -- Collects the next waiting character (with the world search on: every waiting one, in one pass).
     function process_queue()
         if #queue == 0 then
@@ -3512,7 +3520,7 @@ local function tick()
             sweep_characters()
         end
         Switch.tick(now_ms())
-        if late.costume and late.costume:tick(now_ms()) then
+        if late.costume and not late.player_settling() and late.costume:tick(now_ms()) then
             say("costume: %s (%s)", late.costume.current.label, late.costume.current.key)
             stateDirty = true
         end
@@ -3746,7 +3754,7 @@ local function rest_of(params, first)
     return table.concat(parts, " ")
 end
 
-local usage = "uuepbs (or ubs) ui | status | rescan | copies | camera | collision [on|off] | hands | list | load <name> | next | prev | save <name> | on | off | compare [on|off] | reset [all] | diag | skin [name] | morph <name> [weight] | ground [on|off|<extra cm>] | physics [follow|off|keep] | costume [link <preset> | unlink]"
+local usage = "uuepbs (or ubs) ui | status | rescan | copies | camera | collision [on|off] | hands | list | load <name> | next | prev | save <name> | on | off | compare [on|off] | reset [all] | diag | skin [name] | morph <name> [weight] | ground [on|off|<extra cm>] | physics [follow|off|keep] | costume [link <preset> | unlink | persistent on|off]"
 
 local function console(_, params, out)
     local verb = string.lower(params[1] or "")

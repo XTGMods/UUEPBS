@@ -8,7 +8,9 @@
 //   1. a link to its key loads that preset on the player;
 //   2. else a link to another key with the same path (a costume mod was updated, a replacer installed)
 //      loads nothing: the window offers "Use its preset", which moves that link to the new key;
-//   3. else "others" says what happens: keep the sliders (default), reset them, or load one preset.
+//   3. else, with Persistent sliders on, the sliders stay as they are (they persist through every costume);
+//   4. else (the default) "others" says what happens: the sliders are reset, or one preset loads. Sliders that were
+//      not saved as a preset are gone then: per costume, only presets are kept.
 // The costume worn when the game was left is remembered ("last"): putting it on again first thing keeps
 // the sliders the session started with (RestoreLastSession) instead of loading its preset over them.
 //
@@ -18,7 +20,8 @@
 //     "costumes": {
 //       "0e0e70436baf08f9": { "path": "286eabec376cbef6", "name": "Eve Suit 08", "meshes": "CH_P_EVE_08", "preset": "Curvy" }
 //     },
-//     "others": "keep",            keep | reset | preset
+//     "persistent": false,         Persistent sliders (Presets tab): costumes without a preset keep the sliders
+//     "others": "reset",           reset | preset (with persistent off)
 //     "others_preset": "",         the preset "others": "preset" loads
 //     "last": "0e0e70436baf08f9"
 //   }
@@ -60,7 +63,6 @@ namespace uuepbs
         };
         enum class Others
         {
-            Keep,
             Reset,
             Preset
         };
@@ -69,7 +71,7 @@ namespace uuepbs
         {
             enum class Kind
             {
-                None,  // nothing (the same costume, no preset, the session's sliders kept)
+                None,  // nothing (the same costume, persistent sliders, the session's sliders kept)
                 Load,  // load `preset` on the player
                 Reset, // reset the player's sliders ("others": "reset")
                 Ask    // only the path matches a link: offered in the window, nothing loaded
@@ -99,6 +101,9 @@ namespace uuepbs
         Others others() const;
         std::string others_preset() const;
         bool set_others(Others mode, const std::string& preset = {});
+        // Persistent sliders: costumes without a preset of their own keep the sliders instead of "others".
+        bool persistent() const;
+        bool set_persistent(bool on);
         // A deleted preset: links to it (and "others") go. Returns how many links went.
         size_t forget_preset(const std::string& preset);
 
@@ -108,7 +113,8 @@ namespace uuepbs
         struct Data
         {
             std::map<std::string, Link> links; // key -> link
-            Others others{Others::Keep};
+            bool persistent{false};
+            Others others{Others::Reset};
             std::string others_preset;
             std::string last;
         };

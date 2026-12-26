@@ -3133,11 +3133,11 @@ namespace uuepbs::ui
         }
         else
         {
-            const CostumePresets::Others o = m_costumes->others();
-            ImGui::TextColored(muted(), "%s", o == CostumePresets::Others::Reset ? "No preset of its own: putting it on resets the sliders."
-                                              : o == CostumePresets::Others::Preset
-                                                  ? ("No preset of its own: putting it on loads '" + cut(m_costumes->others_preset(), 40) + "'.").c_str()
-                                                  : "No preset of its own: putting it on keeps the sliders.");
+            const std::string what = m_costumes->persistent() ? std::string("No preset of its own: putting it on keeps the sliders (persistent).")
+                                     : m_costumes->others() == CostumePresets::Others::Preset
+                                         ? "No preset of its own: putting it on loads '" + cut(m_costumes->others_preset(), 40) + "'."
+                                         : std::string("No preset of its own: putting it on resets the sliders.");
+            ImGui::TextColored(muted(), "%s", what.c_str());
         }
 
         const bool player = m_target.key == kPlayerActor;
@@ -3197,22 +3197,32 @@ namespace uuepbs::ui
             ImGui::TextColored(muted(), "(pick Automatic: costumes are the player's)");
         }
 
-        // costumes without a preset of their own
+        // costumes without a preset of their own: Persistent sliders, else reset / one preset
+        bool persistent = m_costumes->persistent();
+        if (sk.checkbox("Persistent sliders###costume_persistent", &persistent))
+        {
+            m_costumes->set_persistent(persistent);
+            set_message(persistent ? "Persistent sliders on: the sliders stay through every costume without a preset of its own"
+                                   : "Persistent sliders off: a costume without a preset of its own resets the sliders");
+        }
+        tooltip("Off (default): the sliders belong to the costume. Putting on a costume that has no preset linked resets the "
+                "player's sliders (or loads the preset chosen under Other costumes), so sliders you did not save as a preset "
+                "are gone after a costume change.\n"
+                "On: the sliders you have right now (what _last_session holds) stay as they are through every costume change, "
+                "unless the costume has a preset of its own linked.\n"
+                "Either way, a costume with a linked preset loads that preset, and the costume you wore when you left the game "
+                "keeps the sliders it had. Player only. Remembered in the presets folder (_library\\costumes.json).");
         const CostumePresets::Others o = m_costumes->others();
         const std::string others_preset = m_costumes->others_preset();
-        const std::string shown = o == CostumePresets::Others::Reset    ? std::string("Reset the sliders")
-                                  : o == CostumePresets::Others::Preset ? "Load '" + cut(others_preset, 32) + "'"
-                                                                        : std::string("Keep the sliders");
+        const std::string shown = o == CostumePresets::Others::Preset ? "Load '" + cut(others_preset, 32) + "'" : std::string("Reset the sliders");
+        ImGui::BeginDisabled(persistent);
+        ImGui::SameLine();
         ImGui::AlignTextToFramePadding();
         ImGui::TextUnformatted("Other costumes:");
         ImGui::SameLine();
-        ImGui::SetNextItemWidth(std::min(dpi_px(260.0f), ImGui::GetContentRegionAvail().x));
+        ImGui::SetNextItemWidth(std::min(dpi_px(220.0f), ImGui::GetContentRegionAvail().x));
         if (ImGui::BeginCombo("##costume_others", shown.c_str()))
         {
-            if (ImGui::Selectable("Keep the sliders", o == CostumePresets::Others::Keep))
-            {
-                m_costumes->set_others(CostumePresets::Others::Keep);
-            }
             if (ImGui::Selectable("Reset the sliders", o == CostumePresets::Others::Reset))
             {
                 m_costumes->set_others(CostumePresets::Others::Reset);
@@ -3227,7 +3237,8 @@ namespace uuepbs::ui
             }
             ImGui::EndCombo();
         }
-        tooltip("What putting on a costume without a preset of its own does.");
+        ImGui::EndDisabled();
+        tooltip("With Persistent sliders off: what putting on a costume without a preset of its own does.");
 
         if (!m_costume_links.empty())
         {

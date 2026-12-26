@@ -52,6 +52,7 @@ add_library(UUEPBS SHARED
     src/core/camera.cpp
     src/core/changes.cpp
     src/core/character_memory.cpp
+    src/core/costume_presets.cpp
     src/core/history.cpp
     src/core/looks.cpp
     src/core/bridge.cpp

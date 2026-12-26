@@ -11,6 +11,7 @@
 #include "core/body_groups.hpp"
 #include "core/character_memory.hpp"
 #include "core/character_names.hpp"
+#include "core/costume_presets.hpp"
 #include "core/portrait_requests.hpp"
 #include "core/preset_library.hpp"
 #include "ui/portraits.hpp"
@@ -927,6 +928,11 @@ namespace
                     uuepbs::ui::post_message("Now playing " + state.switch_who);
                 }
             }
+            // Per-costume presets: the player put another costume on.
+            if (!state.costume.key.empty())
+            {
+                wear_costume(state.costume);
+            }
             // Remembered NPCs: picked in the window, or found near the player by Lua.
             if (state.target.key != uuepbs::kPlayerActor && !state.target.identity.empty())
             {
@@ -990,6 +996,96 @@ namespace
                 }
                 m_out_dirty = true;
             }
+        }
+
+        // Per-costume presets (core/costume_presets.hpp): the costume's linked preset is loaded on the player,
+        // a changed costume is offered its old preset in the window, "others" may reset or load one preset.
+        void wear_costume(const uuepbs::bridge::Costume& costume)
+        {
+            uuepbs::Registry& reg = uuepbs::Registry::instance();
+            const bool has_sliders = !reg.edits_of(uuepbs::kPlayerActor).empty() || !reg.morphs_of(uuepbs::kPlayerActor).empty();
+            const uuepbs::CostumePresets::Action a = m_costumes.wear({costume.path, costume.key, costume.label, costume.meshes}, has_sliders);
+            using Kind = uuepbs::CostumePresets::Action::Kind;
+            if (a.kind == Kind::Load)
+            {
+                uuepbs::EditBook book;
+                uuepbs::MorphBook morphs;
+                std::string message;
+                if (m_shelf.load(a.preset, book, message, &morphs))
+                {
+                    uuepbs::looks::keep_when_absent(morphs, reg.morphs_of(uuepbs::kPlayerActor)); // like Load: a preset without looks keeps them
+                    reg.replace_edits_of(uuepbs::kPlayerActor, std::move(book));
+                    reg.replace_morphs_of(uuepbs::kPlayerActor, std::move(morphs));
+                    g_log.line(a.text + " loaded (" + message + ")");
+                    uuepbs::ui::post_message("Costume " + costume.label + ": loaded preset " + a.preset);
+                }
+                else
+                {
+                    g_log.line(a.text + ": could not load it: " + message);
+                    uuepbs::ui::post_message("Costume " + costume.label + ": could not load preset " + a.preset + " (" + message + ")");
+                }
+                return;
+            }
+            if (a.kind == Kind::Reset)
+            {
+                uuepbs::MorphBook morphs;
+                uuepbs::looks::keep_when_absent(morphs, reg.morphs_of(uuepbs::kPlayerActor));
+                reg.replace_edits_of(uuepbs::kPlayerActor, {});
+                reg.replace_morphs_of(uuepbs::kPlayerActor, std::move(morphs));
+                uuepbs::ui::post_message("Costume " + costume.label + ": no preset of its own, sliders reset");
+            }
+            else if (a.kind == Kind::Ask)
+            {
+                uuepbs::ui::post_message("Costume " + costume.label + " changed since preset " + a.preset + " was linked (Presets tab)");
+            }
+            if (!a.text.empty())
+            {
+                g_log.line(a.text);
+            }
+        }
+
+        // ubs costume [link <preset> | unlink]: what the player wears and the preset it loads; links the costume.
+        std::string costume_command(const std::string& argument)
+        {
+            if (!m_costumes.ready())
+            {
+                return "the preset folder is not set up yet";
+            }
+            const auto cur = m_costumes.current();
+            if (!cur)
+            {
+                return "no costume seen yet (CostumePresets in config.lua; the player's meshes tell it)";
+            }
+            const std::string name = cur->label.empty() ? cur->key : cur->label;
+            const std::string verb = fold_arg(argument.substr(0, argument.find(' ')));
+            const std::string rest = argument.find(' ') == std::string::npos ? std::string() : argument.substr(argument.find(' ') + 1);
+            std::string text;
+            if (verb == "link")
+            {
+                if (rest.empty() || !m_shelf.exists(rest))
+                {
+                    return "no preset named '" + rest + "' (ubs list shows them)";
+                }
+                text = m_costumes.link(*cur, rest) ? "'" + rest + "' now loads whenever " + name + " is put on" : "could not write " + uuepbs::path_to_utf8(m_costumes.file());
+            }
+            else if (verb == "unlink")
+            {
+                text = m_costumes.unlink(cur->key) ? name + " no longer loads a preset" : name + " has no preset linked";
+            }
+            else
+            {
+                const auto own = m_costumes.link_of(cur->key);
+                const auto like = own ? std::nullopt : m_costumes.similar_to(*cur);
+                text = "costume: " + name + " (" + cur->key + ", meshes " + cur->meshes + ")\n";
+                text += own    ? "loads preset " + own->preset
+                        : like ? "changed since preset " + like->preset + " was linked (Presets tab > This costume: Use its preset)"
+                               : std::string("no preset linked; other costumes: ") + uuepbs::CostumePresets::others_name(m_costumes.others()) +
+                                     (m_costumes.others() == uuepbs::CostumePresets::Others::Preset ? " " + m_costumes.others_preset() : std::string());
+                text += "\n" + std::to_string(m_costumes.links().size()) + " costume(s) linked";
+                return text;
+            }
+            uuepbs::ui::post_message(text);
+            return text;
         }
 
         void setup(const uuepbs::bridge::LuaState& state)
@@ -1098,6 +1194,7 @@ namespace
                 migrate_presets(dir);
                 m_shelf.set_folder(dir);
                 m_characters.set_folder(dir / L"_characters"); // remembered NPC sliders, one file per identity
+                m_costumes.set_presets_folder(dir);              // per-costume presets (_library\costumes.json)
                 uuepbs::CharacterNames::instance().set_file(dir / L"_characters" / uuepbs::CharacterNames::kFileName); // names given in the window
                 uuepbs::ui::portraits().set_folder(dir / L"_portraits"); // character portraits (yours, or taken by the script)
                 m_characters.set_log([](const std::string& t) { g_log.line(t); });
@@ -1158,6 +1255,7 @@ namespace
                 options.font_size = static_cast<float>(font >= 12 && font <= 40 ? font : 19.0);
                 options.version = kVersion;
                 options.targets = this;
+                options.costumes = &m_costumes;
                 const std::string renderer = uuepbs::fold_case(state.setting("renderer", "cpu"));
                 options.cpu_renderer = renderer != "gpu" && renderer != "d3d11" && renderer != "directx";
                 const long fps = std::strtol(state.setting("fps", "30").c_str(), nullptr, 10);
@@ -1659,6 +1757,10 @@ namespace
                 uuepbs::ui::post_message(message);
                 return message;
             }
+            if (v == "costume")
+            {
+                return costume_command(c.argument);
+            }
             if (v == "on" || v == "off")
             {
                 reg.set_enabled(v == "on");
@@ -1807,6 +1909,7 @@ namespace
 
         uuepbs::PresetShelf m_shelf;
         uuepbs::CharacterMemory m_characters; // <presets>\_characters
+        uuepbs::CostumePresets m_costumes;    // <presets>\_library\costumes.json (window and bridge threads; locks itself)
         Clock::time_point m_char_list_check{};
         std::string m_shelf_source;
         std::string m_made_dir;

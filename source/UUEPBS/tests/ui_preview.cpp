@@ -2,6 +2,7 @@
 // so the layout can be checked (and asserts caught) without Windows.
 #include "core/body_groups.hpp"
 #include "core/character_names.hpp"
+#include "core/costume_presets.hpp"
 #include "core/looks.hpp"
 #include "core/mirror.hpp"
 #include "core/preset_library.hpp"
@@ -480,6 +481,16 @@ int main(int argc, char** argv)
         write_figure_png(library_dir / "Heroic.auto.png", 1.0f, 1.1f, 1.1f, 0x9C7460u);
     }
 
+    // Per-costume presets (Presets tab > This costume): the player wears a costume linked to "Curvy", one more is linked.
+    CostumePresets costumes;
+    costumes.set_presets_folder(shelf.folder());
+    {
+        const CostumePresets::Costume suit{"286eabec376cbef6", "0e0e70436baf08f9", "Roku v3 + Shirt", "SK_Shirt, SK_Roku_v3"};
+        costumes.link({"1111eabec376cbef", "2222e70436baf08f", "Roku Swimsuit", "SK_Roku_Swimsuit"}, "Athletic");
+        costumes.link(suit, "Curvy");
+        costumes.wear(suit, true);
+    }
+
     IMGUI_CHECKVERSION();
     ImGui::CreateContext();
     ImGuiIO& io = ImGui::GetIO();
@@ -519,6 +530,7 @@ int main(int argc, char** argv)
     FakeTargets targets;
     ui::PanelView view;
     view.configure(&shelf, &host, &targets, "v2.4.0", true);
+    view.set_costumes(&costumes);
     view.refresh_presets();
     view.set_message("Loaded 'Curvy' (7 bone(s), 4 morph(s))");
     view.pick_preset("Curvy");

@@ -31,6 +31,15 @@ return {
     -- Or always start from a named preset instead (file name without .json). Empty = off.
     StartupPreset = "",
 
+    -- Per-costume presets (Presets tab > This costume): link a preset to the costume the player wears,
+    -- and it loads whenever that costume is put on (links are kept in "_library\costumes.json" in the presets
+    -- folder). A costume is told by its meshes' asset paths plus what the mesh assets say about
+    -- themselves (material slots, bones, morphs, size), so a replacer mod gets presets of its own and an
+    -- updated costume mod is offered its old preset with one click. Face, head, hair, eye and weapon
+    -- meshes are not part of a costume; a game profile can change that with
+    -- "CostumeIgnore": ["face", "hair"] or name the costume meshes with "CostumeMeshes": ["Body", "Suit"].
+    CostumePresets = true,
+
     -- How the slider window is drawn:
     --   "cpu"  (default) software rendering + plain Windows drawing. Uses no Direct3D/DXGI at all,
     --          so ReShade, DLSS/FSR frame generation, Steam/RivaTuner overlays etc. never touch it.

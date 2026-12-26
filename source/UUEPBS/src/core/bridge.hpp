@@ -14,6 +14,8 @@
 //     gone <tab> <actor key>                            (a kept character no longer exists)
 //     npc <tab> <actor key> <tab> <identity> <tab> <label> <tab> <engine name>  (a remembered character is loaded)
 //     party <tab> <actor key> <tab> <face mesh> <tab> <label> <tab> <engine name>
+//     costume <tab> <path key> <tab> <fingerprint key> <tab> <label> <tab> <mesh names>
+//                                                       (what the player wears, costume_presets.hpp)
 //   Labels are what the window shows (readable names since 2.8: "Eve (player)"); engine names are the
 //   object names (BP_Eve_C_0, SkeletalMeshComponent_2147482611). Scripts before 2.8 send no engine name.
 //     bones <tab> <name> <tab> <name> ...
@@ -105,6 +107,15 @@ namespace uuepbs::bridge
         std::string argument;
     };
 
+    // The player's costume (uuepbs_costumes.lua): keys are 16 hex digits, empty = not known yet.
+    struct Costume
+    {
+        std::string path;   // the costume meshes' asset paths
+        std::string key;    // ... plus what the mesh assets say about themselves (fingerprint)
+        std::string label;  // readable, for the window
+        std::string meshes; // mesh asset names, comma separated
+    };
+
     struct LuaState
     {
         std::string session;
@@ -119,6 +130,7 @@ namespace uuepbs::bridge
         std::vector<NpcSighting> npcs;            // remembered characters Lua found
         std::string switch_who;                   // Character Switch Watcher: who the player character is (its face mesh)
         std::vector<NpcSighting> party;           // ... and NPCs that are a party member (key, who = face mesh, label)
+        Costume costume;                          // what the player wears (per-costume presets)
         std::map<std::string, std::string> looks; // actor key -> what Looks changed there (looks.hpp)
         std::map<std::string, std::string> playing; // actor key -> animation it plays (Hand Contact)
 

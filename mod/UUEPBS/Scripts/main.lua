@@ -2225,6 +2225,14 @@ do
         if e.key == PLAYER_KEY and switch_on() then
             note_switch(e, built)
         end
+        -- per-costume presets: what the player wears (uuepbs_costumes.lua), reported once it settles
+        if e.key == PLAYER_KEY and late.costume and #built > 0 then
+            late.costume:observe(e.comps, os.clock() * 1000.0)
+            late.costumeWatch = {}
+            for _, c in ipairs(late.costume.watch) do
+                late.costumeWatch[#late.costumeWatch + 1] = { comp = c, full = full_name(c), mesh = mesh_prop(c) }
+            end
+        end
         if e.key == PLAYER_KEY and not bodiless.said and (Profile.Target or "") == "" then
             if #built > 0 then
                 bodiless.found = true
@@ -2546,6 +2554,16 @@ do
             Switch.comp = nil
             queue_key(PLAYER_KEY)
         end
+        -- per-costume presets: a costume mesh went away or got another asset (an outfit change)
+        if late.costumeWatch and chars[PLAYER_KEY] then
+            for _, w in ipairs(late.costumeWatch) do
+                if not still(w.comp, w.full) or mesh_prop(w.comp) ~= w.mesh then
+                    late.costumeWatch = nil
+                    queue_key(PLAYER_KEY)
+                    break
+                end
+            end
+        end
         -- A kept NPC walked into or out of range.
         if RANGE > 0 and next(keptInRange) ~= nil then
             local origin = player_origin()
@@ -2773,6 +2791,9 @@ local function build_state()
     end
     if switch_on() and Switch.who then
         add("switch\t" .. clean(Switch.who))
+    end
+    if late.costume then
+        add(late.costume:line(clean))
     end
     if switch_on() then
         for key, l in pairs(Switch.links) do
@@ -3289,6 +3310,31 @@ do
     end
 end
 
+-- Per-costume presets (uuepbs_costumes.lua): tells the DLL which costume the player wears, so the preset
+-- linked to it in the Presets tab loads when it is put on. Kept in `late` (local limit).
+if Config.CostumePresets ~= false then
+    local okP, mod = pcall(require, "uuepbs_costumes")
+    if okP and type(mod) == "table" then
+        local okN, Names = pcall(require, "uuepbs_names")
+        late.costume = mod.new({
+            ignore = type(Profile.CostumeIgnore) == "table" and Profile.CostumeIgnore or nil,
+            only = type(Profile.CostumeMeshes) == "table" and Profile.CostumeMeshes or nil,
+            helpers = {
+                mesh_asset = mesh_asset,
+                name_of = name_of,
+                addr_of = address_num,
+                path_of = function(o)
+                    local ok, p = pcall(object_path, o)
+                    return ok and p or name_of(o)
+                end,
+                clean = okN and type(Names) == "table" and Names.clean or nil,
+            },
+        })
+    else
+        say("per-costume presets off: %s", tostring(mod))
+    end
+end
+
 -- Scene copies (uuepbs_copies.lua): the edited character as cutscenes and menu previews show it
 -- (their own actors with the same mesh assets) gets the same sliders. Kept in `late` (local limit).
 if Config.SceneCopies ~= false then
@@ -3459,6 +3505,10 @@ local function tick()
             sweep_characters()
         end
         Switch.tick(now_ms())
+        if late.costume and late.costume:tick(now_ms()) then
+            say("costume: %s (%s)", late.costume.current.label, late.costume.current.key)
+            stateDirty = true
+        end
         check_new_characters(now_ms())
         if wantCandidates then
             candidatesDue, candidatesFull = 0, true
@@ -3689,7 +3739,7 @@ local function rest_of(params, first)
     return table.concat(parts, " ")
 end
 
-local usage = "uuepbs (or ubs) ui | status | rescan | copies | camera | collision [on|off] | hands | list | load <name> | next | prev | save <name> | on | off | compare [on|off] | reset [all] | diag | skin [name] | morph <name> [weight] | ground [on|off|<extra cm>] | physics [follow|off|keep]"
+local usage = "uuepbs (or ubs) ui | status | rescan | copies | camera | collision [on|off] | hands | list | load <name> | next | prev | save <name> | on | off | compare [on|off] | reset [all] | diag | skin [name] | morph <name> [weight] | ground [on|off|<extra cm>] | physics [follow|off|keep] | costume [link <preset> | unlink]"
 
 local function console(_, params, out)
     local verb = string.lower(params[1] or "")
@@ -3756,7 +3806,7 @@ local function console(_, params, out)
             late.set_collision(arg == "on")
         end
         reply(string.format("collision follows height: %s\n%s", late.collisionWanted and "on" or "off", late.collision.status()))
-    elseif verb == "load" or verb == "save" or verb == "skin" or verb == "morph" or verb == "reset" or verb == "compare" then
+    elseif verb == "load" or verb == "save" or verb == "skin" or verb == "morph" or verb == "reset" or verb == "compare" or verb == "costume" then
         send_command(verb, rest_of(params, 2), true)
     elseif verb == "ground" then
         -- ubs ground [on | off | <extra cm>]

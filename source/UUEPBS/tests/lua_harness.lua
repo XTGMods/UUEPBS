@@ -1674,6 +1674,70 @@ if mode == "gon" then
     for _ = 1, 15 do loop() end
 end
 
+-- Per-costume presets (Scripts/uuepbs_costumes.lua): the player's costume is reported once it settled; a
+-- replacer (same asset path, other asset data) keeps the path key, another outfit changes both keys; a face
+-- mesh is not part of it; NPCs are not reported; noticed by the watch pass without any world search
+if mode == "gon" then
+    local function costume_of(text)
+        return text:match("\ncostume (%x+) (%x+) %[([^%]]*)%] %[([^%]]*)%]\n")
+    end
+    -- a scarf on a skeleton of its own: part of the costume, though not a sculpted mesh
+    local scarfMesh = obj("SkeletalMesh /Game/ROKUv3/Clothes/SK_Scarf.SK_Scarf", { Skeleton = otherSkeleton })
+    local scarf = comp("ScarfMesh", actor, scarfMesh, { "root", "scarf_01" }, { -1, 0 }, true)
+    allComps[#allComps + 1] = scarf
+    run_peer(7, 4, "auto", 5, "dll1", 0, "-", "-", "-") -- Refresh
+    for _ = 1, 10 do loop() end
+    s = run_peer(7, 4, "auto", 5, "dll1", 0, "-", "-", "-")
+    local p0, k0, label0, meshes0 = costume_of(s)
+    check(p0 and #p0 == 16 and #k0 == 16 and meshes0:find("SK_Roku_v3", 1, true) and meshes0:find("SK_Scarf", 1, true), "costume reported:\n" .. s)
+    check(not meshes0:find("Face", 1, true), "face meshes are not part of the costume: " .. meshes0)
+    check(select(2, s:gsub("\ncostume ", "")) == 1, "one costume line (the player only)")
+    local scans0 = scanCalls
+    -- a replacer mod's body: same path, one more material slot
+    local replacer = obj("SkeletalMesh /Game/ROKUv3/SK_Roku_v3.SK_Roku_v3", { Skeleton = skeleton, MorphTargets = bodyMesh.MorphTargets,
+        Materials = { ForEach = function(_, fn) fn(0, { get = function() return { MaterialSlotName = FNameObj("Skin") } end }) end } })
+    body.SkeletalMeshAsset, body.GetSkinnedAsset = replacer, function() return replacer end
+    -- the watch pass (3 s) notices it and collects again (one IsVisible read per collect); the new costume
+    -- is only reported once it stayed the same for a moment (games swap meshes in steps)
+    local vis0, collectedAt, reportedAt = body._vis, nil, nil
+    for i = 1, 20 do
+        loop()
+        if not collectedAt and body._vis > vis0 then collectedAt = i end
+        local _, k = costume_of(run_peer(7, 4, "auto", 5, "dll1", 0, "-", "-", "-"))
+        if not reportedAt and k ~= k0 then reportedAt = i end
+    end
+    check(collectedAt and reportedAt and reportedAt - collectedAt >= 3, "reported after it settled: collected at tick " .. tostring(collectedAt)
+        .. ", reported at " .. tostring(reportedAt))
+    s = run_peer(7, 4, "auto", 5, "dll1", 0, "-", "-", "-")
+    local p1, k1 = costume_of(s)
+    check(p1 == p0 and k1 and k1 ~= k0, "replacer: same path key, new fingerprint key:\n" .. s)
+    check(table.concat(printed, ""):find("costume: Roku v3", 1, true), "logged")
+    -- another outfit
+    local outfit = obj("SkeletalMesh /Game/ROKUv3/SK_Roku_Swimsuit.SK_Roku_Swimsuit", { Skeleton = skeleton, MorphTargets = bodyMesh.MorphTargets })
+    body.SkeletalMeshAsset, body.GetSkinnedAsset = outfit, function() return outfit end
+    for _ = 1, 16 do loop() end
+    s = run_peer(7, 4, "auto", 5, "dll1", 0, "-", "-", "-")
+    local p2, k2, _, meshes2 = costume_of(s)
+    check(p2 and p2 ~= p0 and k2 ~= k1 and meshes2:find("SK_Roku_Swimsuit", 1, true), "outfit change reported:\n" .. s)
+    check(scanCalls == scans0, "no world search for costume changes: " .. (scanCalls - scans0))
+    -- the scarf (not a sculpted mesh) swapped for a shawl: the costume watch notices it
+    local shawl = obj("SkeletalMesh /Game/ROKUv3/Clothes/SK_Shawl.SK_Shawl", { Skeleton = otherSkeleton })
+    scarf.SkeletalMeshAsset, scarf.GetSkinnedAsset = shawl, function() return shawl end
+    for _ = 1, 16 do loop() end
+    s = run_peer(7, 4, "auto", 5, "dll1", 0, "-", "-", "-")
+    local p4, _, _, meshes4 = costume_of(s)
+    check(p4 ~= p2 and meshes4:find("SK_Shawl", 1, true), "a costume mesh that is not sculpted is watched too:\n" .. s)
+    -- back to the game's own body and the scarf
+    body.SkeletalMeshAsset, body.GetSkinnedAsset = bodyMesh, function() return bodyMesh end
+    scarf.SkeletalMeshAsset, scarf.GetSkinnedAsset = scarfMesh, function() return scarfMesh end
+    for _ = 1, 16 do loop() end
+    s = run_peer(7, 4, "auto", 5, "dll1", 0, "-", "-", "-")
+    local p3, k3 = costume_of(s)
+    check(p3 == p0 and k3 == k0, "the first costume again, same keys:\n" .. s)
+    scarf._valid = false
+    for _ = 1, 16 do loop() end
+end
+
 -- DLL restarted (new session) must not replay old counters
 run_peer(5, 9, guardId, 3, "dll2")
 before = scanCalls

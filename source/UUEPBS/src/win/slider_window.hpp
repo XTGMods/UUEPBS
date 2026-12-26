@@ -13,6 +13,7 @@
 namespace uuepbs
 {
     class PresetShelf;
+    class CostumePresets;
 }
 
 namespace uuepbs::ui
@@ -29,6 +30,7 @@ namespace uuepbs::ui
         int fps{30};             // frame cap while the window is being used (it idles at ~4 fps)
         std::string version;
         TargetSource* targets{};
+        CostumePresets* costumes{}; // per-costume presets (Presets tab > This costume), optional
         std::filesystem::path skins_folder; // "<Win64>\\UUEPBS Skins": one sub-folder per skin
         std::string skin;                    // config.lua Skin: used until a skin is picked in the window
     };

@@ -127,6 +127,7 @@ namespace uuepbs::ui
                     s_skins_folder = options.skins_folder;
                 }
                 m_view.configure(shelf, this, options.targets, options.version, options.topmost);
+                m_view.set_costumes(options.costumes);
                 m_wake = CreateEventW(nullptr, FALSE, FALSE, nullptr);
                 m_thread = CreateThread(nullptr, 0, &Panel::entry, this, 0, &m_thread_id);
                 return m_thread != nullptr;

@@ -554,6 +554,8 @@ int main(int argc, char** argv)
             st.mesh_path = "/Game/Roku/SK_Roku_Body.SK_Roku_Body";
             st.tool = "Move along X: click or Enter keeps it, right click or Esc cancels (X / Y / Z hold it to an axis)";
             st.sculpted = 1011;
+            st.live_state = "on the game's mesh (D3D12 position buffer)";
+            st.live_ok = true;
             st.undo_steps = 3;
             st.sculpt_message = "Saved 'Jacket bulge' (1011 vertices)";
             st.report = "render data at mesh+0x2F0 -> +0x0: 4 LOD(s)\nRefBasesInvMatrix at mesh+0x3A0 (float)\nLOD 0 at 0x2B4C1D00000\n"

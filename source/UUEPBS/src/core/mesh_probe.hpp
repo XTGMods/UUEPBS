@@ -48,6 +48,10 @@ namespace uuepbs::mesh
         int lod_count{0};
         std::vector<Mat> bind_inverse; // RefBasesInvMatrix (empty when not found: use the reference pose)
         std::string source;            // "GPU (D3D12)", "CPU copy", ...
+        // where the positions were read: the RHI buffer the game draws from (the sculptor writes back into it)
+        uintptr_t positions_rhi{};
+        uint32_t positions_bytes{};
+        bool positions_on_gpu{};
         std::string report;            // what was found where, for UUEPBS.log
     };
 

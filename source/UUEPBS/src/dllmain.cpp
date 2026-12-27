@@ -2025,7 +2025,7 @@ namespace
                     stem = uuepbs::morph::file_stem(name) + " " + std::to_string(n);
                 }
                 const std::string rel = "_library/morphs/" + cur->key + "/" + stem + ".ubsmorph";
-                const fs::path file = presets() / uuepbs::path_from_utf8(rel);
+                const fs::path file = (presets() / uuepbs::path_from_utf8(rel)).make_preferred();
                 if (!uuepbs::morph::save(file, f, &why))
                 {
                     return "Could not write " + uuepbs::path_to_utf8(file) + ": " + why;

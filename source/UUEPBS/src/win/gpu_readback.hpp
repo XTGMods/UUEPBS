@@ -15,6 +15,11 @@
 //   * D3D11: the immediate context is not thread safe, so the copy runs inside ID3D11Multithread's lock
 //     (switched on if the game had it off; it stays on)
 // Nothing hooks Present, so DLSS / FSR / XeSS and NVIDIA / AMD frame generation never see this code.
+//
+// The Real-time 3D Model Sculptor also writes positions back into the same buffer (write()): the game then
+// draws, skins and shadows the sculpted mesh. D3D12: the same kind of copy the other way (an upload buffer,
+// our own queue, the buffer held in COPY_DEST for the copy); D3D11: UpdateSubresource inside the lock
+// (default-usage buffers only; immutable ones cannot be written).
 #pragma once
 
 #include "../core/mesh_probe.hpp"
@@ -37,6 +42,13 @@ namespace uuepbs::gpu
         std::string api() const override;
         std::string notes() const { return m_notes; }
 
+        // Writes `bytes` bytes at `offset` into the buffer `rhi` (`size`: its size, as for fetch), waited for.
+        // Keeps its queue between calls (the sculptor writes while the mouse drags).
+        bool write(uintptr_t rhi, uint32_t size, uint32_t offset, const void* data, uint32_t bytes, std::string& why);
+        // Whether the RHI object still points at the resource (and place in it) it did when first seen: false once
+        // the game has freed and reused it (the mesh's render data was rebuilt), so nothing is written into another buffer.
+        bool still_same(uintptr_t rhi, uint32_t size);
+
       private:
         struct Native
         {
@@ -46,12 +58,28 @@ namespace uuepbs::gpu
             uint64_t capacity{}; // bytes from there to the end of the resource
         };
         const Native& resolve(uintptr_t rhi, uint32_t size);
+        Native resolve_now(uintptr_t rhi, uint32_t size);
+        bool write11(const Native& n, uint32_t offset, const void* data, uint32_t bytes, std::string& why);
+        bool write12(const Native& n, uint32_t offset, const void* data, uint32_t bytes, std::string& why);
+        void release_writer();
         bool fetch11(const Native& n, uint32_t size, std::vector<uint8_t>& out, std::string& why);
         bool fetch12(const Native& n, uint32_t size, std::vector<uint8_t>& out, std::string& why);
 
         std::map<std::pair<uintptr_t, uint32_t>, Native> m_cache; // (RHI object, size asked for)
         int m_api{0}; // the API seen so far
         std::string m_notes;
+        struct Writer12
+        {
+            void* device{};    // ID3D12Device*
+            void* queue{};     // ID3D12CommandQueue*
+            void* allocator{}; // ID3D12CommandAllocator*
+            void* list{};      // ID3D12GraphicsCommandList*
+            void* fence{};     // ID3D12Fence*
+            void* upload{};    // ID3D12Resource* (upload heap)
+            uint64_t upload_size{};
+            uint64_t value{};
+            void* event{};
+        } m_w12;
     };
 
     // Which Direct3D runtime the process has loaded ("D3D12", "D3D11", "D3D11 + D3D12", "none").

@@ -593,6 +593,9 @@ namespace uuepbs::mesh
                 }
                 r.report += text;
                 r.lod = std::move(lod);
+                r.positions_rhi = pos->rhi;
+                r.positions_bytes = n * 12;
+                r.positions_on_gpu = !cpu;
                 r.source = cpu ? "CPU copy" : (gpu ? "GPU (" + gpu->api() + ")" : "?");
                 return true;
             }

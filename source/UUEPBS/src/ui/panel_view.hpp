@@ -255,7 +255,7 @@ namespace uuepbs::ui
         // Looks tab (looks_view.cpp): skin and hair recoloured through the outfit's own materials.
         void draw_looks();
         void draw_morphs(); // Real-time 3D Model Sculptor tab (morphs_view.cpp)
-        void draw_sculpt(const overlay::Status& st);
+        void draw_sculpt(const overlay::Status& st, overlay::Settings& s, bool& changed);
         void draw_looks_rail(float width);
         void draw_looks_category(const char* category);
         void draw_detailed();

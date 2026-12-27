@@ -162,6 +162,7 @@ namespace uuepbs::gpu
 
     Readback::~Readback()
     {
+        release_writer();
         for (auto& [key, n] : m_cache)
         {
             (void)key;
@@ -177,13 +178,8 @@ namespace uuepbs::gpu
         return m_api == 12 ? "D3D12" : m_api == 11 ? "D3D11" : "Direct3D (" + loaded_apis() + " loaded)";
     }
 
-    const Readback::Native& Readback::resolve(uintptr_t rhi, uint32_t size)
+    Readback::Native Readback::resolve_now(uintptr_t rhi, uint32_t size)
     {
-        const auto it = m_cache.find({rhi, size});
-        if (it != m_cache.end())
-        {
-            return it->second;
-        }
         Native n;
         int api = 0;
         void* res = find_resource(rhi, 0x200, api);
@@ -228,11 +224,34 @@ namespace uuepbs::gpu
             }
         }
         (void)holder;
+        return n;
+    }
+
+    const Readback::Native& Readback::resolve(uintptr_t rhi, uint32_t size)
+    {
+        const auto it = m_cache.find({rhi, size});
+        if (it != m_cache.end())
+        {
+            return it->second;
+        }
+        const Native n = resolve_now(rhi, size);
         if (n.api)
         {
             m_api = n.api;
         }
         return m_cache.emplace(std::make_pair(rhi, size), n).first->second;
+    }
+
+    bool Readback::still_same(uintptr_t rhi, uint32_t size)
+    {
+        const Native& known = resolve(rhi, size);
+        Native now = resolve_now(rhi, size);
+        const bool same = known.api && now.api == known.api && now.resource == known.resource && now.offset == known.offset;
+        if (now.resource)
+        {
+            static_cast<IUnknown*>(now.resource)->Release();
+        }
+        return same;
     }
 
     bool Readback::holds(uintptr_t rhi, uint32_t size)
@@ -406,6 +425,236 @@ namespace uuepbs::gpu
             mt->Leave();
         } while (false);
         release(staging);
+        release(mt);
+        release(ctx);
+        release(dev);
+        return ok;
+    }
+
+    // ---- writing (Real-time 3D Model Sculptor) ------------------------------------------------------
+
+    void Readback::release_writer()
+    {
+        for (void** p : {&m_w12.upload, &m_w12.fence, &m_w12.list, &m_w12.allocator, &m_w12.queue, &m_w12.device})
+        {
+            if (*p)
+            {
+                static_cast<IUnknown*>(*p)->Release();
+                *p = nullptr;
+            }
+        }
+        if (m_w12.event)
+        {
+            CloseHandle(static_cast<HANDLE>(m_w12.event));
+            m_w12.event = nullptr;
+        }
+        m_w12.upload_size = 0;
+    }
+
+    bool Readback::write(uintptr_t rhi, uint32_t size, uint32_t offset, const void* data, uint32_t bytes, std::string& why)
+    {
+        const Native& n = resolve(rhi, size);
+        if (!n.api || n.capacity < size || static_cast<uint64_t>(offset) + bytes > size)
+        {
+            why = "not a GPU buffer of that size";
+            return false;
+        }
+        if (bytes == 0)
+        {
+            return true;
+        }
+        return n.api == 12 ? write12(n, offset, data, bytes, why) : write11(n, offset, data, bytes, why);
+    }
+
+    bool Readback::write12(const Native& n, uint32_t offset, const void* data, uint32_t bytes, std::string& why)
+    {
+        auto* dst = static_cast<ID3D12Resource*>(n.resource);
+        D3D12_HEAP_PROPERTIES hp{};
+        if (SUCCEEDED(dst->GetHeapProperties(&hp, nullptr)) && hp.Type == D3D12_HEAP_TYPE_UPLOAD)
+        {
+            // a buffer in CPU-visible memory (some engines keep small static buffers there): written directly
+            void* mapped = nullptr;
+            const D3D12_RANGE none{0, 0};
+            if (FAILED(dst->Map(0, &none, &mapped)) || !mapped)
+            {
+                why = "could not map the buffer";
+                return false;
+            }
+            std::memcpy(static_cast<uint8_t*>(mapped) + n.offset + offset, data, bytes);
+            const D3D12_RANGE wrote{static_cast<SIZE_T>(n.offset + offset), static_cast<SIZE_T>(n.offset + offset + bytes)};
+            dst->Unmap(0, &wrote);
+            return true;
+        }
+        Writer12& w = m_w12;
+        ID3D12Device* dev = nullptr;
+        if (FAILED(dst->GetDevice(IID_PPV_ARGS(&dev))))
+        {
+            why = "no device";
+            return false;
+        }
+        if (w.device != dev)
+        {
+            release_writer(); // another device (the game recreated it): start over
+            w.device = dev;
+            dev->AddRef();
+        }
+        dev->Release(); // w.device holds it
+        auto* device = static_cast<ID3D12Device*>(w.device);
+        if (!w.queue)
+        {
+            D3D12_COMMAND_QUEUE_DESC qd{};
+            qd.Type = D3D12_COMMAND_LIST_TYPE_DIRECT;
+            ID3D12CommandQueue* q = nullptr;
+            ID3D12CommandAllocator* a = nullptr;
+            ID3D12GraphicsCommandList* l = nullptr;
+            ID3D12Fence* f = nullptr;
+            if (FAILED(device->CreateCommandQueue(&qd, IID_PPV_ARGS(&q))) ||
+                FAILED(device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&a))) ||
+                FAILED(device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, a, nullptr, IID_PPV_ARGS(&l))) ||
+                FAILED(device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&f))))
+            {
+                release(q);
+                release(a);
+                release(l);
+                release(f);
+                why = "could not create a command queue";
+                return false;
+            }
+            l->Close();
+            w.queue = q;
+            w.allocator = a;
+            w.list = l;
+            w.fence = f;
+            w.value = 0;
+            w.event = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+        }
+        if (w.upload_size < bytes)
+        {
+            if (w.upload)
+            {
+                static_cast<IUnknown*>(w.upload)->Release();
+                w.upload = nullptr;
+            }
+            D3D12_HEAP_PROPERTIES heap{};
+            heap.Type = D3D12_HEAP_TYPE_UPLOAD;
+            D3D12_RESOURCE_DESC desc{};
+            desc.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+            desc.Width = (static_cast<uint64_t>(bytes) + 0xFFFF) & ~0xFFFFull;
+            desc.Height = 1;
+            desc.DepthOrArraySize = 1;
+            desc.MipLevels = 1;
+            desc.SampleDesc.Count = 1;
+            desc.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+            ID3D12Resource* up = nullptr;
+            if (FAILED(device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, IID_PPV_ARGS(&up))))
+            {
+                why = "could not create the upload buffer";
+                return false;
+            }
+            w.upload = up;
+            w.upload_size = desc.Width;
+        }
+        auto* upload = static_cast<ID3D12Resource*>(w.upload);
+        void* mapped = nullptr;
+        const D3D12_RANGE none{0, 0};
+        if (FAILED(upload->Map(0, &none, &mapped)) || !mapped)
+        {
+            why = "could not map the upload buffer";
+            return false;
+        }
+        std::memcpy(mapped, data, bytes);
+        const D3D12_RANGE wrote{0, bytes};
+        upload->Unmap(0, &wrote);
+
+        auto* alloc = static_cast<ID3D12CommandAllocator*>(w.allocator);
+        auto* list = static_cast<ID3D12GraphicsCommandList*>(w.list);
+        if (FAILED(alloc->Reset()) || FAILED(list->Reset(alloc, nullptr)))
+        {
+            why = "could not reset the command list";
+            return false;
+        }
+        // Static vertex buffers stay in a read state the engine does not track; held in COPY_DEST for the copy
+        // and put back. GENERIC_READ covers every read state, so the caches the game reads through are flushed.
+        D3D12_RESOURCE_BARRIER b{};
+        b.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+        b.Transition.pResource = dst;
+        b.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+        b.Transition.StateBefore = D3D12_RESOURCE_STATE_GENERIC_READ;
+        b.Transition.StateAfter = D3D12_RESOURCE_STATE_COPY_DEST;
+        list->ResourceBarrier(1, &b);
+        list->CopyBufferRegion(dst, n.offset + offset, upload, 0, bytes);
+        std::swap(b.Transition.StateBefore, b.Transition.StateAfter);
+        list->ResourceBarrier(1, &b);
+        if (FAILED(list->Close()))
+        {
+            why = "copy refused";
+            return false;
+        }
+        ID3D12Pageable* page = dst;
+        const bool resident = SUCCEEDED(device->MakeResident(1, &page));
+        ID3D12CommandList* lists[] = {list};
+        auto* queue = static_cast<ID3D12CommandQueue*>(w.queue);
+        auto* fence = static_cast<ID3D12Fence*>(w.fence);
+        queue->ExecuteCommandLists(1, lists);
+        const uint64_t v = ++w.value;
+        const bool waited = w.event && SUCCEEDED(queue->Signal(fence, v)) && SUCCEEDED(fence->SetEventOnCompletion(v, static_cast<HANDLE>(w.event))) &&
+                            WaitForSingleObject(static_cast<HANDLE>(w.event), 5000) == WAIT_OBJECT_0;
+        if (resident)
+        {
+            device->Evict(1, &page);
+        }
+        if (!waited)
+        {
+            why = "the GPU copy did not finish";
+            release_writer();
+            return false;
+        }
+        if (device->GetDeviceRemovedReason() != S_OK)
+        {
+            why = "device lost";
+            release_writer();
+            return false;
+        }
+        return true;
+    }
+
+    bool Readback::write11(const Native& n, uint32_t offset, const void* data, uint32_t bytes, std::string& why)
+    {
+        auto* dst = static_cast<ID3D11Buffer*>(n.resource);
+        D3D11_BUFFER_DESC d{};
+        dst->GetDesc(&d);
+        if (d.Usage != D3D11_USAGE_DEFAULT)
+        {
+            why = d.Usage == D3D11_USAGE_IMMUTABLE ? "the game made this buffer immutable (D3D11): it cannot be written"
+                                                   : "the buffer is not a default-usage one (D3D11)";
+            return false;
+        }
+        ID3D11Device* dev = nullptr;
+        ID3D11DeviceContext* ctx = nullptr;
+        ID3D11Multithread* mt = nullptr;
+        bool ok = false;
+        dst->GetDevice(&dev);
+        if (dev)
+        {
+            dev->GetImmediateContext(&ctx);
+        }
+        if (ctx && SUCCEEDED(ctx->QueryInterface(IID_PPV_ARGS(&mt))))
+        {
+            if (!mt->GetMultithreadProtected())
+            {
+                mt->SetMultithreadProtected(TRUE);
+                Sleep(100);
+            }
+            mt->Enter();
+            const D3D11_BOX box{static_cast<UINT>(n.offset + offset), 0, 0, static_cast<UINT>(n.offset + offset + bytes), 1, 1};
+            ctx->UpdateSubresource(dst, 0, &box, data, 0, 0);
+            mt->Leave();
+            ok = true;
+        }
+        else
+        {
+            why = "no ID3D11Multithread (needs Windows 10): the immediate context cannot be shared safely";
+        }
         release(mt);
         release(ctx);
         release(dev);

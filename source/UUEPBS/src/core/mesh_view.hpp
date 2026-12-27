@@ -44,6 +44,7 @@ namespace uuepbs::overlay
         int lod{-1};            // -1: the first resident LOD
         int fps{30};
         float opacity{0.85f};
+        bool live{true};        // the sculpt is written into the game's own mesh (its GPU position buffer), not only drawn
     };
 
     struct Status
@@ -67,6 +68,8 @@ namespace uuepbs::overlay
         std::string tool;       // the transform going on ("Move along X", ...), empty when none
         size_t sculpted{};      // vertices away from the mesh as read
         size_t undo_steps{}, redo_steps{};
+        std::string live_state;     // where the sculpt shows: the game's mesh, or why only the overlay
+        bool live_ok{};
         std::string sculpt_message; // the last save / load / undo result
         uint64_t sculpt_revision{}; // grows with every sculpt_message
     };

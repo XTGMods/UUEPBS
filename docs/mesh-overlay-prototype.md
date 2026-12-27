@@ -126,7 +126,19 @@ In Pick mode, with the mouse over the game:
   UUEPBS window is open, and not while one of its text fields has the keyboard. On the sculptor tab Ctrl+Z
   undoes the sculpt; on the other tabs it still undoes slider edits (that undo existed already).
 - Each mesh keeps its sculpt while the game runs (by its positions: switching meshes and back keeps it).
-- The sculpt shows in the overlay only. The game's own mesh is not changed yet (see Next steps).
+- **Show it on the game's mesh** (on by default, experimental): the sculpted positions are written into the
+  mesh's own GPU position buffer, the one they were read from, so the game draws, animates and shadows the
+  sculpt (GPU skinning and the skin cache both read that buffer; morph targets still go on top). Only the
+  vertices from the first to the last changed one are written, at most ~30 times a second. D3D12: an upload
+  buffer copied on our own queue, the buffer held in `COPY_DEST` for the copy (from `GENERIC_READ`, the
+  untracked read state static buffers sit in); D3D11: `UpdateSubresource` inside the multithread lock
+  (default-usage buffers only, immutable ones are refused). Off puts the mesh back as it was read.
+- Before every write the RHI buffer object is checked to still point at the same Direct3D resource and
+  place in it; once the game rebuilds the mesh (level or costume change) nothing is written, and **Read mesh
+  again** puts the sculpt on the new buffer. Read again while sculpted, a mesh is recognised by its buffer, so
+  the sculpted positions are not mistaken for the original ones.
+- Not updated yet: normals and tangents (lighting is the old shape's), other LODs (a far-away character
+  switches to LOD 1 unsculpted), the overlay's own drawing of morph targets.
 
 ### Saved morphs
 
@@ -184,7 +196,8 @@ area-weighted vertex normals, so a vertex next to a moved one can have a normal 
 
 - Soft selection (falloff from the selection's edge), push along the normal, symmetry.
 - A slider per saved morph (the range is already in the JSON).
-- Applying created morphs to the game's mesh at runtime: the engine's morph buffers are built from `UMorphTarget` data when the
+- Normals / tangents written with the positions; every LOD; loading saved morphs automatically per costume.
+- Applying morphs the engine's own way (instead of writing the base positions): the engine's morph buffers are built from `UMorphTarget` data when the
   mesh's render resources initialise; a runtime morph needs either a new `UMorphTarget` plus a render resource
   rebuild, or writing deltas into the GPU skin cache. This is the hard part and needs its own investigation.
 - Normals (from the tangent buffer) for back-face culling and "push along the normal".

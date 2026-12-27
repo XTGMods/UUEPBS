@@ -623,6 +623,12 @@ namespace uuepbs::overlay
                 {
                     m_sculpt->cancel(); // a transform does not outlive the overlay (alt-tab, window closed)
                     sync();
+                    Settings s;
+                    {
+                        std::lock_guard guard(g_lock);
+                        s = g_settings;
+                    }
+                    push_to_game(s, true); // ... nor stays half done on the game's mesh
                 }
                 m_drag = Drag::None;
                 if (m_visible)
@@ -865,6 +871,7 @@ namespace uuepbs::overlay
                 g_owns_undo.store(keys);
                 commands();
                 const bool busy = sculpt_frame(s, in, keys, view, pose, to_world);
+                push_to_game(s);
                 {
                     std::lock_guard guard(g_lock);
                     const bool brush = s.pick && !busy && !m_swallow && !in.left_shift;
@@ -933,6 +940,29 @@ namespace uuepbs::overlay
                 g_status.input_block = g_settings.pick && g_settings.block_input ? input_block::describe() : std::string();
                 g_status.frame_ms = g_status.frame_ms * 0.9 + ms * 0.1;
                 g_status.mesh_path = m_mesh_path;
+                g_status.live_ok = false;
+                if (!m_edit)
+                {
+                    g_status.live_state.clear();
+                }
+                else if (!m_edit->gpu)
+                {
+                    g_status.live_state = "overlay only: this mesh was read from a CPU copy, not the buffer the game draws";
+                }
+                else if (!m_edit->failed.empty())
+                {
+                    g_status.live_state = "overlay only: " + m_edit->failed;
+                }
+                else if (!g_settings.live)
+                {
+                    g_status.live_state = "overlay only (the game's mesh is as it was read)";
+                }
+                else
+                {
+                    g_status.live_state = m_edit->written ? "on the game's mesh (" + m_writer.api() + " position buffer)"
+                                                          : "goes onto the game's mesh with the first change";
+                    g_status.live_ok = true;
+                }
                 g_status.tool = m_drag == Drag::None ? std::string() : m_tool_text;
                 if (m_sculpt)
                 {
@@ -959,6 +989,7 @@ namespace uuepbs::overlay
                     m_sculpt->cancel();
                 }
                 m_sculpt = nullptr;
+                m_edit = nullptr;
                 m_drag = Drag::None;
                 m_rig = sample.component;
                 m_mesh = sample.mesh;
@@ -1008,13 +1039,36 @@ namespace uuepbs::overlay
                     m_ok = true;
                     // the sculpt of this mesh, kept while the game runs (by its positions: another LOD or a changed
                     // mesh starts its own); read again, the mesh shows it again
-                    mesh::Sculpt& sc = m_sculpts[morph::positions_crc(m_lod.positions)];
-                    if (sc.vertex_count() != m_lod.vertex_count())
+                    // A mesh whose buffer holds what we wrote into it reads back sculpted: that is its edit, found by
+                    // the buffer. One the game has rebuilt reads back as it was: found by its positions, and the
+                    // sculpt goes into the new buffer with the next frame.
+                    MeshEdit* e = nullptr;
+                    for (auto& [key, x] : m_edits)
                     {
-                        sc.reset(m_lod.positions);
+                        (void)key;
+                        if (x.gpu && x.rhi == r.positions_rhi && x.bytes == r.positions_bytes && x.on_gpu == m_lod.positions && x.on_gpu != x.sculpt.rest())
+                        {
+                            e = &x;
+                            break;
+                        }
                     }
-                    m_sculpt = &sc;
-                    m_lod.positions = sc.positions();
+                    if (!e)
+                    {
+                        e = &m_edits[morph::positions_crc(m_lod.positions)];
+                        if (e->sculpt.vertex_count() != m_lod.vertex_count())
+                        {
+                            e->sculpt.reset(m_lod.positions);
+                        }
+                        e->on_gpu = m_lod.positions;
+                    }
+                    e->rhi = r.positions_rhi;
+                    e->bytes = r.positions_bytes;
+                    e->gpu = r.positions_on_gpu && r.positions_rhi != 0;
+                    e->failed.clear();
+                    m_edit = e;
+                    m_sculpt = &e->sculpt;
+                    m_lod.positions = m_sculpt->positions();
+                    m_gpu_dirty = true;
                     m_lod_index = r.lod_index;
                     m_mesh_path = sample.mesh_path;
                     m_sculpt_changed = true;
@@ -1176,8 +1230,24 @@ namespace uuepbs::overlay
                 ShiftRotate, // Shift + middle button held
                 Modal,       // G / R / S: the mouse drives it until a click / Enter (keep) or right click / Esc (cancel)
             };
-            std::map<uint32_t, mesh::Sculpt> m_sculpts; // by the mesh's positions_crc
-            mesh::Sculpt* m_sculpt{};                     // the shown mesh's
+            struct MeshEdit
+            {
+                mesh::Sculpt sculpt;
+                std::vector<float> on_gpu; // what the game's position buffer holds now
+                uintptr_t rhi{};           // that buffer (RHI object) and its size
+                uint32_t bytes{};
+                bool gpu{};                // read from the GPU (a CPU copy is not what the game draws)
+                std::string failed;        // why it is not written (once failed, not tried again until read again)
+                bool said{};
+                bool written{};            // at least one write went in
+            };
+            std::map<uint32_t, MeshEdit> m_edits; // by the mesh's positions_crc as read first
+            MeshEdit* m_edit{};
+            mesh::Sculpt* m_sculpt{};               // the shown mesh's (m_edit->sculpt)
+            gpu::Readback m_writer;                 // writes into the game's buffers (keeps its queue)
+            bool m_gpu_dirty{};
+            bool m_last_live{true};
+            Clock::time_point m_last_write{};
             std::string m_mesh_path;
             int m_lod_index{-1};
             Drag m_drag{Drag::None};
@@ -1200,6 +1270,76 @@ namespace uuepbs::overlay
                 {
                     m_lod.positions = m_sculpt->positions();
                     m_sculpt_changed = true;
+                    m_gpu_dirty = true;
+                }
+            }
+
+            // The sculpt into the game's own position buffer (Settings::live; off puts the mesh back as read): only
+            // the vertices from the first to the last one that differ, at most ~30 times a second.
+            void push_to_game(const Settings& s, bool now_or_never = false)
+            {
+                if (!m_edit || !m_sculpt)
+                {
+                    return;
+                }
+                MeshEdit& e = *m_edit;
+                if (s.live != m_last_live)
+                {
+                    m_last_live = s.live;
+                    m_gpu_dirty = true;
+                }
+                if (!m_gpu_dirty || !e.gpu || !e.failed.empty())
+                {
+                    return;
+                }
+                const std::vector<float>& want = s.live ? m_sculpt->positions() : m_sculpt->rest();
+                if (want.size() != e.on_gpu.size() || want.size() * 4 != e.bytes)
+                {
+                    return;
+                }
+                const auto now = Clock::now();
+                if (!now_or_never && now - m_last_write < std::chrono::milliseconds(30))
+                {
+                    return; // dirty stays set: the next frame writes
+                }
+                size_t first = want.size(), last = 0;
+                for (size_t i = 0; i < want.size(); ++i)
+                {
+                    if (std::memcmp(&want[i], &e.on_gpu[i], 4) != 0)
+                    {
+                        first = std::min(first, i);
+                        last = i;
+                    }
+                }
+                m_gpu_dirty = false;
+                if (first == want.size())
+                {
+                    return;
+                }
+                if (!m_writer.still_same(e.rhi, e.bytes))
+                {
+                    e.failed = "the game rebuilt this mesh's GPU buffers (Read mesh again puts the sculpt back on it)";
+                    log("sculptor: " + e.failed);
+                    return;
+                }
+                const size_t v0 = first / 3, v1 = last / 3;
+                const uint32_t offset = static_cast<uint32_t>(v0 * 12), count = static_cast<uint32_t>((v1 - v0 + 1) * 12);
+                if (!e.said)
+                {
+                    e.said = true;
+                    log("sculptor: writing into the game's mesh (" + m_writer.api() + " position buffer, " + std::to_string(e.bytes) + " bytes)");
+                }
+                std::string why;
+                m_last_write = now;
+                if (m_writer.write(e.rhi, e.bytes, offset, &want[v0 * 3], count, why))
+                {
+                    std::copy(want.begin() + v0 * 3, want.begin() + (v1 + 1) * 3, e.on_gpu.begin() + v0 * 3);
+                    e.written = true;
+                }
+                else
+                {
+                    e.failed = why;
+                    log("sculptor: could not write into the game's mesh: " + why);
                 }
             }
 

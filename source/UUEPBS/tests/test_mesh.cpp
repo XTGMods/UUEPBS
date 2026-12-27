@@ -602,6 +602,9 @@ static void test_probe()
         CHECK(!r.lod.first.empty() && r.lod.format.influences == 4);
         CHECK(r.bind_inverse.size() == static_cast<size_t>(bones) && near(r.bind_inverse[3].m[3][2], -30));
         CHECK(r.source == "GPU (fake)");
+        // the sculptor writes back into the buffer the positions came from
+        CHECK(r.positions_on_gpu && r.positions_bytes == 128 * 12 && gpu.buffers.count(r.positions_rhi) &&
+              std::memcmp(gpu.buffers[r.positions_rhi].data(), m.positions.data(), r.positions_bytes) == 0);
         if (!r.ok || r.lod.first.empty() || r.lod.indices.empty())
         {
             std::printf("%s", r.report.c_str());
@@ -625,7 +628,7 @@ static void test_probe()
         FakeGpu none;
         const uintptr_t mesh = build_fake_mesh(m, {true, 0x90, 0x10, 0x28, 0x38, 2}, none, bones, false, nullptr);
         const ProbeResult r = probe(mesh, bones, fake_read, nullptr);
-        CHECK(r.ok && r.source == "CPU copy");
+        CHECK(r.ok && r.source == "CPU copy" && !r.positions_on_gpu); // not what the game draws: never written
         CHECK(r.lod.positions == m.positions && !r.lod.first.empty() && r.lod.indices.empty());
         if (!r.ok || r.lod.first.empty())
         {

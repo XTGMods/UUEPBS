@@ -39,7 +39,7 @@ namespace uuepbs::ui
         }
     } // namespace
 
-    void PanelView::draw_sculpt(const overlay::Status& st)
+    void PanelView::draw_sculpt(const overlay::Status& st, overlay::Settings& s, bool& changed)
     {
         Skin& sk = skin();
         overlay::Control& ov = *m_mesh_overlay;
@@ -48,7 +48,17 @@ namespace uuepbs::ui
         wrapped(muted(), "In Pick mode, with the mouse over the game: Shift + left drag moves the selection, Shift + middle drag rotates it, "
                          "Shift + wheel scales it. Or as in Blender: G moves, R rotates, S scales, then X / Y / Z holds it to a world axis, "
                          "a click or Enter keeps it, a right click or Esc cancels. Ctrl+Z / Ctrl+Y undo and redo (10 steps), only while this "
-                         "window is open. The sculpt shows in the overlay; the game's own mesh is not changed yet.");
+                         "window is open.");
+        changed |= sk.checkbox("Show it on the game's mesh", &s.live);
+        tooltip("Writes the sculpted positions into the mesh's own GPU buffer, so the game draws, animates and shadows the\n"
+                "sculpt (experimental). Off puts the mesh back as it was read; the sculpt stays in the overlay.\n"
+                "Lighting still uses the old normals. Lasts until the game rebuilds the mesh (a level or costume change):\n"
+                "Read mesh again then puts the sculpt back on.");
+        if (!st.live_state.empty())
+        {
+            ImGui::SameLine();
+            ImGui::TextColored(st.live_ok ? good() : warn(), "%s", st.live_state.c_str());
+        }
         if (!st.tool.empty())
         {
             wrapped(good(), st.tool);
@@ -361,7 +371,7 @@ namespace uuepbs::ui
             ImGui::EndTable();
         }
 
-        draw_sculpt(st);
+        draw_sculpt(st, s, changed);
 
         if (!st.report.empty() && ImGui::CollapsingHeader("What was found in the game's memory"))
         {

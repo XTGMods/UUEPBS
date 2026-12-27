@@ -188,6 +188,42 @@ M = [
      "if late.copies and Config.SceneCopyWatchNew == true then", "if late.copies then"),
     ("2.8.1: Stellar Blade's ready-made Features gone",
      "        Features = { SceneCopyWatchNew = false },\n", "\n"),
+    ("costumes: costume never reported",
+     "        add(late.costume:line(clean))", "        add(\"\")"),
+    ("costumes: costume mesh swaps not watched",
+     "        if late.costumeWatch and chars[PLAYER_KEY] then", "        if false then"),
+    ("costumes: costume reported before it settled",
+     "    if p and now - p.since >= self.settleMs then", "    if p then", "uuepbs_costumes.lua"),
+    ("costumes: costume reported while the player settles",
+     "        if late.costume and not late.player_settling() and late.costume:tick(now_ms()) then",
+     "        if late.costume and late.costume:tick(now_ms()) then"),
+    ("costumes: CostumeLoadHoldMs ignored",
+     "        return os.clock() * 1000.0 - (late.player_since or 0) < late.costumeHoldMs", "        return true"),
+    ("costumes: CostumeSteadyMs ignored",
+     "            settleMs = math.max(0, tonumber(Config.CostumeSteadyMs) or mod.SETTLE_MS),", "            settleMs = mod.SETTLE_MS,"),
+    ("costumes: CostumeCheckIntervalMs ignored",
+     "            late.costume_changed(true)\n        end\n        settle_due(t)", "        end\n        settle_due(t)"),
+    ("costumes: fast costume check misses sculpted mesh swaps",
+     "        for _, r in ipairs(withRigs and ch.rigs or {}) do\n            if not still(r.comp, r.full) or r.meshAddr ~= mesh_prop(r.comp) then\n                queue_key(PLAYER_KEY)",
+     "        for _, r in ipairs({}) do\n            if not still(r.comp, r.full) or r.meshAddr ~= mesh_prop(r.comp) then\n                queue_key(PLAYER_KEY)"),
+    ("costumes: costume fingerprint ignored",
+     "        prints[#prints + 1] = p.path .. \"|\" .. p.fp", "        prints[#prints + 1] = p.path", "uuepbs_costumes.lua"),
+    ("costumes: destroyed components (valid until garbage collection) still watched",
+     "    return not (ok and gone == true)\n", "    return true\n"),
+    ("costumes: costume mesh hidden by the game not noticed",
+     " or mesh_prop(w.comp) ~= w.mesh or late.costume_state(w.comp) ~= w.state then", " or mesh_prop(w.comp) ~= w.mesh then"),
+    ("costumes: no second look after an outfit change",
+     "                    late.costumeAgainAt = os.clock() * 1000.0 + 1000.0\n", "\n"),
+    ("costumes: equipment slots not watched",
+     "        if late.costumeSlots and late.slots_changed() then", "        if false then"),
+    ("costumes: slot meshes counted with effects",
+     "                    if c:IsA(skel) then", "                    if true then"),
+    ("costumes: hidden meshes part of the costume",
+     "                if not seen[path] and not (hidden and hidden[comp]) then", "                if not seen[path] then", "uuepbs_costumes.lua"),
+    ("costumes: hidden meshes not passed on",
+     "            late.costume:observe(e.comps, os.clock() * 1000.0, e.hidden)", "            late.costume:observe(e.comps, os.clock() * 1000.0)"),
+    ("costumes: Wuchang's CostumeLoadHoldMs gone",
+     "        Features = { CostumeLoadHoldMs = 3000 },\n", "\n"),
     ("2.8.1: profile writer drops nested objects",
      "    elseif type(v) == \"table\" and #v == 0 and next(v) ~= nil then", "    elseif false then", "uuepbs_json.lua"),
 ]
@@ -209,8 +245,11 @@ try:
         with open(os.path.join(target, fname), "w", encoding="utf-8") as f:
             f.write(text.replace(old, new))
         caught = None
-        for mode in ["gon", "sb", "sbon", "sbnew", "generic", "nodir", "broken", "legacy", "polaris", "tekkenjson", "tekkenedit", "nobody", "names"]:
-            r = subprocess.run([lua, "lua_harness.lua", target, peer, work, mode], capture_output=True, text=True)
+        for mode in ["gon", "gon+times", "sb", "sbon", "sbnew", "generic", "nodir", "broken", "legacy", "polaris", "tekkenjson", "tekkenedit", "nobody", "names", "wuchang"]:
+            env = dict(os.environ)
+            if mode.endswith("+times"):  # the per-costume timings turned down (lua_harness.lua)
+                env["UUEPBS_COSTUME_TIMES"] = "1"
+            r = subprocess.run([lua, "lua_harness.lua", target, peer, work, mode.split("+")[0]], capture_output=True, text=True, env=env)
             if r.returncode != 0:
                 caught = mode + ": " + ((r.stderr.strip().splitlines() or ["?"])[0])[:110]
                 break

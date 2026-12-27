@@ -31,6 +31,29 @@ return {
     -- Or always start from a named preset instead (file name without .json). Empty = off.
     StartupPreset = "",
 
+    -- Per-costume presets (Presets tab > This costume): link a preset to the costume the player wears,
+    -- and it loads whenever that costume is put on (links are kept in "_library\costumes.json" in the presets
+    -- folder). A costume is told by its meshes' asset paths plus what the mesh assets say about
+    -- themselves (material slots, bones, morphs, size), so a replacer mod gets presets of its own and an
+    -- updated costume mod is offered its old preset with one click. Face, head, hair, eye and weapon
+    -- meshes are not part of a costume; a game profile can change that with
+    -- "CostumeIgnore": ["face", "hair"] or name the costume meshes with "CostumeMeshes": ["Body", "Suit"].
+    -- A costume without a preset of its own resets the player's sliders, unless "Persistent sliders" is
+    -- ticked in the Presets tab (then the sliders stay through every costume change). Untick "Auto-load linked
+    -- presets" there to keep the links but load them only by hand.
+    CostumePresets = true,
+    -- How long it takes (milliseconds):
+    -- CostumeCheckIntervalMs: how often the player's costume meshes are checked for an outfit change.
+    --   0 = with the character watch (WatchIntervalMs). Lower = a costume change is noticed sooner.
+    -- CostumeSteadyMs: how long a costume must stay unchanged before it counts, and its preset loads (or the
+    --   sliders reset). Higher = flickers while the game swaps meshes in (equip animations) are passed over.
+    -- CostumeLoadHoldMs: after the player appears (game start, save load, level change), the longest wait
+    --   before the first costume counts, while the game still finishes the character. 0 = no wait.
+    --   Stellar Blade shows its default suit for ~20-25 s while a save loads, so keep it above that there.
+    CostumeCheckIntervalMs = 0,
+    CostumeSteadyMs = 1500,
+    CostumeLoadHoldMs = 30000,
+
     -- How the slider window is drawn:
     --   "cpu"  (default) software rendering + plain Windows drawing. Uses no Direct3D/DXGI at all,
     --          so ReShade, DLSS/FSR frame generation, Steam/RivaTuner overlays etc. never touch it.

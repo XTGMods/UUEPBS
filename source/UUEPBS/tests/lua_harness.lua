@@ -109,7 +109,7 @@ local function obj(fullName, fields)
         self._k2 = self._k2 + 1
         local list = {}
         for _, c in ipairs(allComps) do
-            if c._valid and (c._owner or c.GetOuter()) == self then list[#list + 1] = c end
+            if c._valid and not (c.IsBeingDestroyed and c:IsBeingDestroyed()) and (c._owner or c.GetOuter()) == self then list[#list + 1] = c end
         end
         return { ForEach = function(_, fn) for i, c in ipairs(list) do fn(i - 1, { get = function() return c end }) end end }
     end
@@ -265,6 +265,7 @@ end
 local project = mode == "gon" and "D:\\Steam Games\\steamapps\\common\\GON God Of Nothing\\Roku3"
     or (mode == "sb" or mode == "sbnew" or mode == "sbon") and "D:\\Steam Games\\steamapps\\common\\StellarBlade\\SB"
     or (mode == "polaris" or mode == "tekkenedit" or mode == "tekkenjson") and "C:\\Program Files (x86)\\Steam\\steamapps\\common\\TEKKEN 8\\Polaris"
+    or mode == "wuchang" and "D:\\Steam Games\\steamapps\\common\\Wuchang Fallen Feathers\\Project_Plague"
     or "C:\\Games\\Some Game\\SomeGame"
 local scriptPath = project .. "\\Binaries\\Win64\\ue4ss\\Mods\\UUEPBS\\Scripts\\main.lua"
 debug.getinfo = function() return { source = "@" .. scriptPath } end
@@ -385,6 +386,13 @@ cfg.FriendlyNames = mode == "names"
 if mode == "gon" then cfg.MaxTrackedMeshes = 8 end
 -- legacy: a config.lua from before 2.7, without the CharacterSwitchWatcher line (watcher stays off)
 if mode == "legacy" then cfg.CharacterSwitchWatcher = nil end
+-- UUEPBS_COSTUME_TIMES=1: the per-costume timings turned down (a 5 s hold while the player loads in, no steady
+-- wait, the costume meshes checked every poll)
+local costumeTimes = os.getenv("UUEPBS_COSTUME_TIMES") ~= nil
+if costumeTimes then
+    check(cfg.CostumeLoadHoldMs == 30000 and cfg.CostumeSteadyMs == 1500 and cfg.CostumeCheckIntervalMs == 0, "config.lua ships the costume timings")
+    cfg.CostumeLoadHoldMs, cfg.CostumeSteadyMs, cfg.CostumeCheckIntervalMs = 5000, 0, 400
+end
 package.loaded["config"] = cfg
 dofile(scripts .. "/main.lua")
 local json = dofile(scripts .. "/uuepbs_json.lua")
@@ -396,7 +404,7 @@ if mode == "polaris" and os.getenv("UUEPBS_MAKE_FIXTURE") then
     realPrint("fixture written: " .. FIXTURE)
     os.exit(0)
 end
-local profilePath = work .. "/Scripts/GameProfiles/" .. (mode == "gon" and "Roku3" or (mode == "sb" or mode == "sbnew" or mode == "sbon") and "SB" or (mode == "polaris" or mode == "tekkenedit" or mode == "tekkenjson") and "Polaris" or "SomeGame") .. ".json"
+local profilePath = work .. "/Scripts/GameProfiles/" .. (mode == "gon" and "Roku3" or (mode == "sb" or mode == "sbnew" or mode == "sbon") and "SB" or (mode == "polaris" or mode == "tekkenedit" or mode == "tekkenjson") and "Polaris" or mode == "wuchang" and "Project_Plague" or "SomeGame") .. ".json"
 if mode == "generic" then
     local p = assert(json.decode(assert(read(profilePath), "profile file created on first run")))
     check(p.Project == "SomeGame" and p.Target == "" and p.PrimaryComponent == "" and p.SameSkeletonOnly == true, "new profile from Default")
@@ -431,6 +439,13 @@ do
         check(p.Game == "Stellar Blade" and type(p.Features) == "table" and p.Features.SceneCopyWatchNew == false
             and type(p.Hook) == "table" and p.Hook.Slot == 303, "ready-made Stellar Blade profile written:\n" .. read(profilePath))
         check(log:find("game profile settings over config.lua: SceneCopyWatchNew = false", 1, true), "ready-made Features applied:\n" .. log)
+    elseif mode == "wuchang" then
+        -- Wuchang: the first costume counts after 3 s, not config.lua's 30 s (tuned for Stellar Blade's save loads)
+        local p = assert(json.decode(assert(read(profilePath), "Wuchang profile written")))
+        check(p.Game == "WUCHANG: Fallen Feathers" and type(p.Features) == "table" and p.Features.CostumeLoadHoldMs == 3000,
+            "ready-made Wuchang profile written:\n" .. read(profilePath))
+        check(cfg.CostumeLoadHoldMs == 3000 and log:find("game profile settings over config.lua: CostumeLoadHoldMs = 3000", 1, true),
+            "Wuchang's CostumeLoadHoldMs over config.lua's:\n" .. log)
     else
         check(cfg.SceneCopyWatchNew == false and not log:find("game profile settings over config.lua", 1, true), "no Features, config.lua as it is")
     end
@@ -695,7 +710,18 @@ local function settle()
     for _ = 1, 100 do loop() end -- 40 s of game time
 end
 local k2First = drvActor._k2
+-- per-costume presets: no costume is reported while the game may still be finishing the player (settle checks,
+-- up to 30 s: Stellar Blade shows the default suit for a while as a save loads), then it is
+for _ = 1, 30 do loop() end -- 12 s
+if costumeTimes then
+    check(mode ~= "gon" or (read(work .. "/native/bridge_in.txt") or ""):find("\ncostume\t"), "CostumeLoadHoldMs = 5000: reported while the player still settles")
+elseif mode == "wuchang" then
+    check((read(work .. "/native/bridge_in.txt") or ""):find("\ncostume\t"), "Wuchang (CostumeLoadHoldMs = 3000): reported while the player still settles")
+else
+    check(not (read(work .. "/native/bridge_in.txt") or ""):find("\ncostume\t"), "no costume reported while the player settles")
+end
 settle()
+check(mode ~= "gon" or (read(work .. "/native/bridge_in.txt") or ""):find("\ncostume\t%x+\t%x+\t"), "costume reported once the player settled")
 joined = table.concat(printed, "")
 if brokenLookup then
     check(scanCalls <= 1 + 5, "settling re-collects through the world search at most once per step: " .. scanCalls)
@@ -1672,6 +1698,155 @@ if mode == "gon" then
     pc.GetViewTarget, body.WasRecentlyRendered = nil, nil
     run_peer(6, 4, "auto", 5, "dll1", 0, "-", "-", remember)
     for _ = 1, 15 do loop() end
+end
+
+-- Per-costume presets (Scripts/uuepbs_costumes.lua): the player's costume is reported once it settled; a
+-- replacer (same asset path, other asset data) keeps the path key, another outfit changes both keys; a face
+-- mesh is not part of it; NPCs are not reported; noticed by the watch pass without any world search
+if mode == "gon" then
+    local function costume_of(text)
+        return text:match("\ncostume (%x+) (%x+) %[([^%]]*)%] %[([^%]]*)%]\n")
+    end
+    -- a scarf on a skeleton of its own: part of the costume, though not a sculpted mesh
+    local scarfMesh = obj("SkeletalMesh /Game/ROKUv3/Clothes/SK_Scarf.SK_Scarf", { Skeleton = otherSkeleton })
+    local scarf = comp("ScarfMesh", actor, scarfMesh, { "root", "scarf_01" }, { -1, 0 }, true)
+    allComps[#allComps + 1] = scarf
+    run_peer(7, 4, "auto", 5, "dll1", 0, "-", "-", "-") -- Refresh
+    for _ = 1, 10 do loop() end
+    s = run_peer(7, 4, "auto", 5, "dll1", 0, "-", "-", "-")
+    local p0, k0, label0, meshes0 = costume_of(s)
+    check(p0 and #p0 == 16 and #k0 == 16 and meshes0:find("SK_Roku_v3", 1, true) and meshes0:find("SK_Scarf", 1, true), "costume reported:\n" .. s)
+    check(not meshes0:find("Face", 1, true), "face meshes are not part of the costume: " .. meshes0)
+    check(select(2, s:gsub("\ncostume ", "")) == 1, "one costume line (the player only)")
+    local scans0 = scanCalls
+    -- a replacer mod's body: same path, one more material slot
+    local replacer = obj("SkeletalMesh /Game/ROKUv3/SK_Roku_v3.SK_Roku_v3", { Skeleton = skeleton, MorphTargets = bodyMesh.MorphTargets,
+        Materials = { ForEach = function(_, fn) fn(0, { get = function() return { MaterialSlotName = FNameObj("Skin") } end }) end } })
+    body.SkeletalMeshAsset, body.GetSkinnedAsset = replacer, function() return replacer end
+    -- the watch pass (3 s) notices it and collects again (one IsVisible read per collect); the new costume
+    -- is only reported once it stayed the same for a moment (games swap meshes in steps)
+    local vis0, collectedAt, reportedAt = body._vis, nil, nil
+    for i = 1, 20 do
+        loop()
+        if not collectedAt and body._vis > vis0 then collectedAt = i end
+        local _, k = costume_of(run_peer(7, 4, "auto", 5, "dll1", 0, "-", "-", "-"))
+        if not reportedAt and k ~= k0 then reportedAt = i end
+    end
+    if costumeTimes then
+        -- CostumeCheckIntervalMs 400: noticed on the next poll, not the 3 s watch; CostumeSteadyMs 0: reported at once
+        check(collectedAt and collectedAt <= 2 and reportedAt and reportedAt - collectedAt <= 1, "costume timings: collected at tick "
+            .. tostring(collectedAt) .. ", reported at " .. tostring(reportedAt))
+    else
+        check(collectedAt and reportedAt and reportedAt - collectedAt >= 3, "reported after it settled: collected at tick " .. tostring(collectedAt)
+            .. ", reported at " .. tostring(reportedAt))
+    end
+    s = run_peer(7, 4, "auto", 5, "dll1", 0, "-", "-", "-")
+    local p1, k1 = costume_of(s)
+    check(p1 == p0 and k1 and k1 ~= k0, "replacer: same path key, new fingerprint key:\n" .. s)
+    check(table.concat(printed, ""):find("costume: Roku v3", 1, true), "logged")
+    -- another outfit
+    local outfit = obj("SkeletalMesh /Game/ROKUv3/SK_Roku_Swimsuit.SK_Roku_Swimsuit", { Skeleton = skeleton, MorphTargets = bodyMesh.MorphTargets })
+    body.SkeletalMeshAsset, body.GetSkinnedAsset = outfit, function() return outfit end
+    for _ = 1, 16 do loop() end
+    s = run_peer(7, 4, "auto", 5, "dll1", 0, "-", "-", "-")
+    local p2, k2, _, meshes2 = costume_of(s)
+    check(p2 and p2 ~= p0 and k2 ~= k1 and meshes2:find("SK_Roku_Swimsuit", 1, true), "outfit change reported:\n" .. s)
+    check(scanCalls == scans0, "no world search for costume changes: " .. (scanCalls - scans0))
+    -- the scarf (not a sculpted mesh) swapped for a shawl: the costume watch notices it
+    local shawl = obj("SkeletalMesh /Game/ROKUv3/Clothes/SK_Shawl.SK_Shawl", { Skeleton = otherSkeleton })
+    scarf.SkeletalMeshAsset, scarf.GetSkinnedAsset = shawl, function() return shawl end
+    for _ = 1, 16 do loop() end
+    s = run_peer(7, 4, "auto", 5, "dll1", 0, "-", "-", "-")
+    local p4, _, _, meshes4 = costume_of(s)
+    check(p4 ~= p2 and meshes4:find("SK_Shawl", 1, true), "a costume mesh that is not sculpted is watched too:\n" .. s)
+    -- back to the game's own body and the scarf
+    body.SkeletalMeshAsset, body.GetSkinnedAsset = bodyMesh, function() return bodyMesh end
+    scarf.SkeletalMeshAsset, scarf.GetSkinnedAsset = scarfMesh, function() return scarfMesh end
+    for _ = 1, 16 do loop() end
+    s = run_peer(7, 4, "auto", 5, "dll1", 0, "-", "-", "-")
+    local p3, k3 = costume_of(s)
+    check(p3 == p0 and k3 == k0, "the first costume again, same keys:\n" .. s)
+    -- Wuchang: an outfit change destroys the outfit's components and makes new ones. A destroyed component
+    -- stays a valid object, with its name and mesh, until the engine's garbage collection (about a minute):
+    -- IsBeingDestroyed tells it is gone
+    local shawlComp = comp("ScarfMesh_1", actor, shawl, { "root", "scarf_01" }, { -1, 0 }, true)
+    allComps[#allComps + 1] = shawlComp
+    -- and leaves empty base body parts on the character, hidden: not part of the costume
+    local baseMesh = obj("SkeletalMesh /Game/ROKUv3/Clothes/SK_Base_Pants.SK_Base_Pants", { Skeleton = otherSkeleton })
+    local baseComp = comp("NODE_AddSkeletalMeshComponent-13_2", actor, baseMesh, { "root", "pants_01" }, { -1, 0 }, true)
+    baseComp.IsVisible = function() baseComp._vis = baseComp._vis + 1; return false end
+    allComps[#allComps + 1] = baseComp
+    scarf.IsBeingDestroyed = function() return true end
+    for _ = 1, 16 do loop() end
+    s = run_peer(7, 4, "auto", 5, "dll1", 0, "-", "-", "-")
+    local p5, _, _, meshes5 = costume_of(s)
+    check(p5 ~= p0 and meshes5:find("SK_Shawl", 1, true) and not meshes5:find("SK_Scarf", 1, true),
+        "a destroyed costume component (valid until garbage collection) counts as gone:\n" .. s)
+    check(not meshes5:find("SK_Base_Pants", 1, true), "hidden meshes are not part of the costume: " .. meshes5)
+    -- Wuchang usually takes an outfit off by hiding its components (0 bones) first, destroying them later, so
+    -- their name and mesh stay the same; the new outfit's component can come a moment after that
+    shawlComp.IsVisible = function() shawlComp._vis = shawlComp._vis + 1; return false end
+    local vis6 = body._vis
+    for _ = 1, 16 do
+        loop()
+        if body._vis > vis6 then break end
+    end
+    check(body._vis > vis6, "a costume mesh hidden by the game is noticed")
+    local capeMesh = obj("SkeletalMesh /Game/ROKUv3/Clothes/SK_Cape.SK_Cape", { Skeleton = otherSkeleton })
+    local capeComp = comp("NODE_AddSkeletalMeshComponent-13_9", actor, capeMesh, { "root", "cape_01" }, { -1, 0 }, true)
+    allComps[#allComps + 1] = capeComp
+    for _ = 1, 16 do loop() end
+    s = run_peer(7, 4, "auto", 5, "dll1", 0, "-", "-", "-")
+    local _, _, _, meshes6 = costume_of(s)
+    check(meshes6:find("SK_Cape", 1, true) and not meshes6:find("SK_Shawl", 1, true),
+        "the new outfit's component, arriving a moment after the old one was hidden, is picked up:\n" .. s)
+    -- Wuchang equips each armour piece as an actor of its own attached to the player (DI_MP_Chest05_C...): a
+    -- new one is noticed through the attached-actor list, though no watched mesh changed
+    local slotActor = obj("DI_MP_Chest05_C /Game/Maps/Lvl.Lvl:PersistentLevel.DI_MP_Chest05_C_1")
+    local vestMesh = obj("SkeletalMesh /Game/ROKUv3/Clothes/SK_Vest.SK_Vest", { Skeleton = otherSkeleton })
+    local vestComp = comp("PartsSkeletal", slotActor, vestMesh, { "root", "vest_01" }, { -1, 0 }, true)
+    allComps[#allComps + 1] = vestComp
+    actor._attached = { slotActor }
+    for _ = 1, 16 do loop() end
+    s = run_peer(7, 4, "auto", 5, "dll1", 0, "-", "-", "-")
+    local _, _, _, meshes7 = costume_of(s)
+    check(meshes7:find("SK_Vest", 1, true), "an armour piece on a newly attached actor is picked up:\n" .. s)
+    -- and each new piece is a new component on the body: counted among the body's skeletal mesh children
+    -- (effects attached to the body in a fight are not)
+    body._children = {}
+    body.GetChildrenComponents = function(self, all, arr) for _, c in ipairs(self._children) do arr[#arr + 1] = c end end
+    local function piece(name, path)
+        local m = obj("SkeletalMesh " .. path, { Skeleton = otherSkeleton })
+        local c = comp(name, actor, m, { "root", "piece_01" }, { -1, 0 }, true)
+        c.GetAttachParent = function() return body end
+        c.IsA = function() return true end
+        allComps[#allComps + 1] = c
+        body._children[#body._children + 1] = c
+        return c
+    end
+    local boots = piece("NODE_AddSkeletalMeshComponent-13_15", "/Game/ROKUv3/Clothes/SK_Boots.SK_Boots")
+    actor._attached = nil -- the chest piece taken off
+    for _ = 1, 16 do loop() end
+    local fx = obj("NiagaraComponent /Game/Maps/Lvl.Lvl:PersistentLevel.NiagaraComponent_7")
+    fx.IsA = function() return false end
+    body._children[#body._children + 1] = fx
+    local vis8 = body._vis
+    for _ = 1, 16 do loop() end
+    check(body._vis == vis8, "an effect attached to the body is no costume change: " .. (body._vis - vis8))
+    local gloves = piece("NODE_AddSkeletalMeshComponent-13_16", "/Game/ROKUv3/Clothes/SK_Gloves.SK_Gloves")
+    for _ = 1, 16 do loop() end
+    s = run_peer(7, 4, "auto", 5, "dll1", 0, "-", "-", "-")
+    local _, _, _, meshes8 = costume_of(s)
+    check(meshes8:find("SK_Gloves", 1, true) and meshes8:find("SK_Boots", 1, true) and not meshes8:find("SK_Vest", 1, true),
+        "a new piece attached to the body is picked up:\n" .. s)
+    boots._valid, gloves._valid = false, false
+    body._children, body.GetChildrenComponents = nil, nil
+    vestComp._valid = false
+    capeComp._valid = false
+    shawlComp._valid = false
+    baseComp._valid = false
+    scarf._valid = false
+    for _ = 1, 16 do loop() end
 end
 
 -- DLL restarted (new session) must not replay old counters

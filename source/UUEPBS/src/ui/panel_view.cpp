@@ -2946,7 +2946,8 @@ namespace uuepbs::ui
 
         ImGui::Spacing();
         section_bar("Saved presets");
-        const float list_h = std::max(160.0f, ImGui::GetContentRegionAvail().y - ImGui::GetFrameHeightWithSpacing() * 4.5f - share_codes_height());
+        const float list_h =
+            std::max(160.0f, ImGui::GetContentRegionAvail().y - ImGui::GetFrameHeightWithSpacing() * 4.5f - share_codes_height() - costume_height());
         draw_preset_browser(list_h);
 
         const bool picked = !m_picked.empty() && std::find(m_presets.begin(), m_presets.end(), m_picked) != m_presets.end();
@@ -2989,6 +2990,11 @@ namespace uuepbs::ui
                 if (m_shelf->remove(m_pending, message))
                 {
                     m_library.forget(m_pending); // its tags and thumbnail
+                    if (m_costumes && m_costumes->forget_preset(m_pending) > 0)
+                    {
+                        message += " (and unlinked from its costumes)";
+                    }
+                    m_costume_time = {};
                 }
                 set_message(message);
                 m_picked.clear();
@@ -3027,6 +3033,7 @@ namespace uuepbs::ui
             ImGui::EndPopup();
         }
 
+        draw_costume();
         draw_share_codes();
 
         ImGui::Spacing();
@@ -3038,6 +3045,251 @@ namespace uuepbs::ui
             ImGui::TextColored(muted(), "Hotkeys: %s (NextPresetKey / PrevPresetKey in config.lua)", keys.c_str());
         }
         ImGui::PopTextWrapPos();
+    }
+
+    float PanelView::costume_height() const
+    {
+        if (!m_costumes || !m_costumes->ready())
+        {
+            return 0.0f;
+        }
+        // section bar + wearing + status + buttons + check boxes + other costumes (+ the linked costumes list's header)
+        return ImGui::GetFrameHeightWithSpacing() * (m_costume_links.empty() ? 6.4f : 7.4f);
+    }
+
+    void PanelView::load_on_player(const std::string& preset)
+    {
+        EditBook book;
+        MorphBook morphs;
+        std::string message;
+        Registry& reg = Registry::instance();
+        if (m_shelf && m_shelf->load(preset, book, message, &morphs))
+        {
+            looks::keep_when_absent(morphs, reg.morphs_of(kPlayerActor));
+            reg.replace_edits_of(kPlayerActor, std::move(book));
+            reg.replace_morphs_of(kPlayerActor, std::move(morphs));
+        }
+        set_message(message);
+    }
+
+    void PanelView::draw_costume()
+    {
+        if (!m_costumes || !m_costumes->ready())
+        {
+            return;
+        }
+        Skin& sk = skin();
+        if (Clock::now() - m_costume_time > std::chrono::seconds(2))
+        {
+            m_costumes->reload_if_changed(); // edited by hand
+            m_costume_links = m_costumes->links();
+            m_costume_time = Clock::now();
+        }
+        auto cut = [](const std::string& t, size_t n) { return t.size() > n ? t.substr(0, n - 3) + "..." : t; };
+        auto refresh = [&] { m_costume_time = {}; };
+
+        ImGui::Spacing();
+        section_bar("This costume");
+        const std::optional<CostumePresets::Costume> cur = m_costumes->current();
+        if (!cur)
+        {
+            ImGui::TextColored(muted(), "No costume seen yet: it shows here once the player's meshes are found.");
+            tooltip("A preset linked to a costume loads whenever the player puts that costume on.\n"
+                    "CostumePresets in config.lua switches it off; a game profile's CostumeIgnore / CostumeMeshes choose the meshes.");
+            return;
+        }
+        const std::string name = cur->label.empty() ? cur->key : cur->label;
+        const std::optional<CostumePresets::Link> own = m_costumes->link_of(cur->key);
+        const std::optional<CostumePresets::Link> like = own ? std::nullopt : m_costumes->similar_to(*cur);
+
+        ImGui::TextUnformatted("Wearing:");
+        ImGui::SameLine();
+        ImGui::TextColored(accent(), "%s", cut(name, 64).c_str());
+        const std::string about = "Meshes: " + cur->meshes + "\nCostume " + cur->key + " (mesh paths " + cur->path +
+                                  ")\n\nA costume is told by its meshes' asset paths and what the mesh assets say about themselves "
+                                  "(material slots, bones, morphs, size). Face, head, hair, eye and weapon meshes are not part of it.";
+        tooltip(about.c_str());
+
+        if (own && m_costumes->autoload())
+        {
+            ImGui::TextColored(good(), "Loads preset '%s' whenever it is put on.", cut(own->preset, 48).c_str());
+        }
+        else if (own)
+        {
+            ImGui::AlignTextToFramePadding();
+            ImGui::TextColored(muted(), "Linked to '%s' (auto-load off).", cut(own->preset, 40).c_str());
+            tooltip("Auto-load linked presets is off: putting this costume on loads nothing. Load it here when you want it.");
+            ImGui::SameLine();
+            ImGui::BeginDisabled(m_target.key != kPlayerActor);
+            if (sk.button("Load it###costume_load_own", "load"))
+            {
+                load_on_player(own->preset);
+            }
+            ImGui::EndDisabled();
+        }
+        else if (like)
+        {
+            ImGui::AlignTextToFramePadding();
+            ImGui::TextColored(warn(), "Changed since '%s' was linked to it.", cut(like->preset, 40).c_str());
+            tooltip("The same meshes, but the mesh assets are not the same as when the preset was linked: a costume mod was updated, "
+                    "or a replacer mod was installed. Nothing was loaded.\n"
+                    "Use its preset: links that preset to the costume as it is now, and loads it.");
+            ImGui::SameLine();
+            if (sk.button("Use its preset", "load"))
+            {
+                if (m_costumes->adopt(*cur))
+                {
+                    load_on_player(like->preset);
+                }
+                refresh();
+            }
+        }
+        else
+        {
+            const std::string what = m_costumes->persistent() ? std::string("No preset of its own: putting it on keeps the sliders (persistent).")
+                                     : m_costumes->others() == CostumePresets::Others::Preset
+                                         ? "No preset of its own: putting it on loads '" + cut(m_costumes->others_preset(), 40) + "'."
+                                         : std::string("No preset of its own: putting it on resets the sliders.");
+            ImGui::TextColored(muted(), "%s", what.c_str());
+        }
+
+        const bool player = m_target.key == kPlayerActor;
+        const bool picked = !m_picked.empty() && std::find(m_presets.begin(), m_presets.end(), m_picked) != m_presets.end();
+        ImGui::BeginDisabled(!player);
+        ImGui::BeginDisabled(!picked);
+        const std::string link_label = picked ? "Link '" + cut(m_picked, 24) + "'###costume_link" : std::string("Link selected preset###costume_link");
+        if (sk.button(link_label.c_str(), "load"))
+        {
+            if (m_costumes->link(*cur, m_picked))
+            {
+                set_message("'" + m_picked + "' now loads whenever " + name + " is put on");
+            }
+            refresh();
+        }
+        tooltip("Links the preset selected above to this costume: it loads whenever the player puts the costume on.");
+        ImGui::EndDisabled();
+        ImGui::SameLine();
+        const std::string save_label = own ? "Save to '" + cut(own->preset, 24) + "'###costume_save" : std::string("Save for this costume###costume_save");
+        if (sk.button(save_label.c_str(), "save"))
+        {
+            std::string preset = own ? own->preset : PresetShelf::clean_name(name);
+            if (!own)
+            {
+                if (preset.empty())
+                {
+                    preset = "Costume";
+                }
+                const std::string base = preset;
+                for (int n = 2; m_shelf->exists(preset) && n < 100; ++n)
+                {
+                    preset = base + " " + std::to_string(n);
+                }
+            }
+            save_preset(preset);
+            if (!own && m_shelf->exists(preset) && m_costumes->link(*cur, preset))
+            {
+                set_message("Saved '" + preset + "' and linked it to " + name);
+            }
+            refresh();
+        }
+        tooltip(own ? "Saves the current sliders into this costume's preset."
+                    : "Saves the current sliders as a new preset named after the costume and links it to the costume.");
+        ImGui::SameLine();
+        ImGui::BeginDisabled(!own);
+        if (sk.button("Unlink###costume_unlink", "delete"))
+        {
+            m_costumes->unlink(cur->key);
+            set_message(name + " no longer loads a preset");
+            refresh();
+        }
+        ImGui::EndDisabled();
+        ImGui::EndDisabled();
+        if (!player)
+        {
+            ImGui::SameLine();
+            ImGui::TextColored(muted(), "(pick Automatic: costumes are the player's)");
+        }
+
+        // linked costumes: Auto-load linked presets; costumes without a preset of their own: Persistent sliders, else reset / one preset
+        bool autoload = m_costumes->autoload();
+        if (sk.checkbox("Auto-load linked presets###costume_autoload", &autoload))
+        {
+            m_costumes->set_autoload(autoload);
+            set_message(autoload ? "Auto-load linked presets on: a costume loads its linked preset when it is put on"
+                                 : "Auto-load linked presets off: linked presets load only when you load them");
+        }
+        tooltip("On (default): putting on a costume that has a preset linked loads that preset on the player.\n"
+                "Off: linked costumes load nothing and the sliders stay as they are; the links are kept, and "
+                "\"Load it\" above loads a costume's preset by hand. Costumes without a preset of their own still "
+                "follow Persistent sliders / Other costumes. Player only. Remembered in the presets folder "
+                "(_library\\costumes.json).");
+        ImGui::SameLine();
+        bool persistent = m_costumes->persistent();
+        if (sk.checkbox("Persistent sliders###costume_persistent", &persistent))
+        {
+            m_costumes->set_persistent(persistent);
+            set_message(persistent ? "Persistent sliders on: the sliders stay through every costume without a preset of its own"
+                                   : "Persistent sliders off: a costume without a preset of its own resets the sliders");
+        }
+        tooltip("Off (default): the sliders belong to the costume. Putting on a costume that has no preset linked resets the "
+                "player's sliders (or loads the preset chosen under Other costumes), so sliders you did not save as a preset "
+                "are gone after a costume change.\n"
+                "On: the sliders you have right now (what _last_session holds) stay as they are through every costume change, "
+                "unless the costume has a preset of its own linked.\n"
+                "Either way, a costume with a linked preset loads that preset (with Auto-load linked presets on), and the costume you wore when you left the game "
+                "keeps the sliders it had. Player only. Remembered in the presets folder (_library\\costumes.json).");
+        const CostumePresets::Others o = m_costumes->others();
+        const std::string others_preset = m_costumes->others_preset();
+        const std::string shown = o == CostumePresets::Others::Preset ? "Load '" + cut(others_preset, 32) + "'" : std::string("Reset the sliders");
+        ImGui::BeginDisabled(persistent);
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextUnformatted("Other costumes:");
+        ImGui::SameLine();
+        ImGui::SetNextItemWidth(std::min(dpi_px(220.0f), ImGui::GetContentRegionAvail().x));
+        if (ImGui::BeginCombo("##costume_others", shown.c_str()))
+        {
+            if (ImGui::Selectable("Reset the sliders", o == CostumePresets::Others::Reset))
+            {
+                m_costumes->set_others(CostumePresets::Others::Reset);
+            }
+            for (const std::string& p : m_presets)
+            {
+                const std::string item = "Load '" + p + "'";
+                if (ImGui::Selectable(item.c_str(), o == CostumePresets::Others::Preset && others_preset == p))
+                {
+                    m_costumes->set_others(CostumePresets::Others::Preset, p);
+                }
+            }
+            ImGui::EndCombo();
+        }
+        ImGui::EndDisabled();
+        tooltip("With Persistent sliders off: what putting on a costume without a preset of its own does.");
+
+        if (!m_costume_links.empty())
+        {
+            const std::string head = "Linked costumes (" + std::to_string(m_costume_links.size()) + ")###costume_links";
+            if (ImGui::TreeNode(head.c_str()))
+            {
+                for (size_t i = 0; i < m_costume_links.size(); ++i)
+                {
+                    const CostumePresets::Link& l = m_costume_links[i];
+                    ImGui::PushID(static_cast<int>(i));
+                    ImGui::AlignTextToFramePadding();
+                    ImGui::TextColored(l.key == cur->key ? accent() : ImGui::GetStyleColorVec4(ImGuiCol_Text), "%s", cut(l.label.empty() ? l.key : l.label, 40).c_str());
+                    tooltip(("Meshes: " + l.meshes + "\nCostume " + l.key).c_str());
+                    ImGui::SameLine();
+                    ImGui::TextColored(muted(), "loads '%s'", cut(l.preset, 32).c_str());
+                    ImGui::SameLine();
+                    if (sk.button("Unlink"))
+                    {
+                        m_costumes->unlink(l.key);
+                        refresh();
+                    }
+                    ImGui::PopID();
+                }
+                ImGui::TreePop();
+            }
+        }
     }
 
     float PanelView::share_codes_height() const

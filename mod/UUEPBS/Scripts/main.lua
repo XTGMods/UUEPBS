@@ -168,6 +168,14 @@ local BuiltInProfiles = {
         SameSkeletonOnly = true,
         Hook = { Slot = 303, Buffers = "0x5A8", ReadIndex = "0x674" },
         Features = { SceneCopyWatchNew = false },
+        -- per-costume presets: the suit is the body mesh; hair, earrings, the hair pin and the sword come and go on their own
+        CostumeMeshes = { "CharacterMesh0" },
+    },
+    -- Wuchang finishes the player within a few seconds of a load; config.lua's 30 s costume hold (made for
+    -- Stellar Blade's save loads) only held the first costume back.
+    Project_Plague = {
+        Game = "WUCHANG: Fallen Feathers",
+        Features = { CostumeLoadHoldMs = 3000 },
     },
 }
 
@@ -1389,8 +1397,17 @@ end
 
 -- The stored wrapper still points at the object it was taken from (not a destroyed one, and
 -- not a new object that got the same address). Checked before calling anything on it.
+-- A destroyed component stays a valid object with its old name and mesh until the next garbage collection
+-- (about a minute in UE5): Wuchang destroys the outfit's components on every outfit change, so without the
+-- IsBeingDestroyed read an outfit change was only noticed when the engine purged them.
 local function still(obj, full)
-    return full ~= nil and alive(obj) and full_name(obj) == full
+    if full == nil or not alive(obj) or full_name(obj) ~= full then
+        return false
+    end
+    local ok, gone = pcall(function()
+        return obj:IsBeingDestroyed()
+    end)
+    return not (ok and gone == true)
 end
 
 local function location_of(actor)
@@ -2003,6 +2020,7 @@ do
     -- Picks the character's main mesh and the meshes to edit; adds them to `out`.
     local function build_rigs(e, report, out)
         local actor, comps = e.actor, e.comps
+        e.hidden = {} -- per-costume presets: hidden and 0-bone meshes are not part of the costume
         local tag = e.kept and " [kept]" or ""
         local primary
         local wanted = (Profile.PrimaryComponent or ""):lower()
@@ -2082,6 +2100,7 @@ do
             pcall(function() bones = comp:GetNumBones() or 0 end)
             pcall(function() visible = comp:IsVisible() and "visible" or "hidden" end)
             pcall(function() asset = (mesh_path(comp) or "no mesh"):match("([^/.]+)$") or "?" end)
+            e.hidden[comp] = (bones == 0 or visible == "hidden") or nil
             report[#report + 1] = string.format("  mesh %s%s: %s, %d bones%s, %s, skeleton %s -> %s%s", label,
                 e.attachedFrom[comp] and (" (attached from " .. e.attachedFrom[comp] .. ")") or "", asset, bones,
                 morphCount > 0 and (", " .. morphCount .. " morphs") or "", visible,
@@ -2221,9 +2240,28 @@ do
                 due[i] = now + d
             end
             settles[e.key] = { due = due, step = 0 }
+            if e.key == PLAYER_KEY then
+                late.player_since = now -- per-costume presets: CostumeLoadHoldMs counts from here
+            end
         end
         if e.key == PLAYER_KEY and switch_on() then
             note_switch(e, built)
+        end
+        -- per-costume presets: what the player wears (uuepbs_costumes.lua), reported once it settles
+        if e.key == PLAYER_KEY and late.costume and #built > 0 then
+            late.costume:observe(e.comps, os.clock() * 1000.0, e.hidden)
+            -- the sculpted meshes are watched already (watch_characters); the rest of the costume here
+            local sculpted = {}
+            for _, r in ipairs(built) do
+                sculpted[r.comp] = true
+            end
+            late.costumeWatch = {}
+            for _, c in ipairs(late.costume.watch) do
+                if not sculpted[c] then
+                    late.costumeWatch[#late.costumeWatch + 1] = { comp = c, full = full_name(c), mesh = mesh_prop(c), state = late.costume_state(c) }
+                end
+            end
+            late.costumeSlots = late.costume_slots(e)
         end
         if e.key == PLAYER_KEY and not bodiless.said and (Profile.Target or "") == "" then
             if #built > 0 then
@@ -2255,6 +2293,136 @@ do
         if fullPass then
             fullPass.ms, fullPass.chars, fullPass.meshes = fullPass.ms + ms, fullPass.chars + 1, fullPass.meshes + #e.comps
         end
+    end
+
+    -- per-costume presets: the player is still being finished by the game (settle checks, up to 30 s after it
+    -- appears: Stellar Blade shows the default suit for ~20 s while a save loads), so no costume is reported yet.
+    -- CostumeLoadHoldMs caps that wait (0 = no wait).
+    late.player_settling = function()
+        if settles[PLAYER_KEY] == nil then
+            return false
+        end
+        return os.clock() * 1000.0 - (late.player_since or 0) < late.costumeHoldMs
+    end
+
+    -- per-costume presets: a costume mesh went away or got another asset (an outfit change). Run by
+    -- watch_characters (which watches the sculpted meshes itself), and on its own (CostumeCheckIntervalMs, with
+    -- the sculpted meshes: `withRigs`) when that is sooner than WatchIntervalMs.
+    -- What a costume mesh looks like from outside: shown, bone count, what it is attached to. Wuchang takes an
+    -- outfit off by hiding its components (0 bones) and detaching them, and puts the new one on new components;
+    -- the old ones are only destroyed later, so their name and mesh asset do not change.
+    late.costume_state = function(c)
+        local shown, bones, parent
+        pcall(function()
+            shown = c:IsVisible()
+        end)
+        pcall(function()
+            bones = c:GetNumBones()
+        end)
+        pcall(function()
+            parent = address_num(c:GetAttachParent())
+        end)
+        return tostring(shown) .. "|" .. tostring(bones) .. "|" .. tostring(parent)
+    end
+
+    -- The player's equipment slots: the actors attached to it and how many components hang from each mesh the
+    -- costume meshes (and attached actors) are attached to. Wuchang equips every armour piece as its own actor
+    -- (DI_MP_Chest05_C...) and component, replaced on each switch or transmog; this changes at once, even while
+    -- the old pieces linger until garbage collection.
+    late.costume_slots = function(e)
+        local actors, parents, seenP = {}, {}, {}
+        local player = e.actor
+        for _, a in ipairs(attached_actors(player)) do
+            actors[#actors + 1] = tostring(address_num(a)) .. "=" .. tostring(full_name(a))
+        end
+        table.sort(actors)
+        local function parent_of(c)
+            local p
+            pcall(function()
+                p = c:GetAttachParent()
+            end)
+            local addr = p ~= nil and alive(p) and address_num(p)
+            if addr and not seenP[addr] then
+                seenP[addr] = true
+                parents[#parents + 1] = p
+            end
+        end
+        for _, c in ipairs(e.comps or {}) do
+            parent_of(c)
+        end
+        local slots = { actor = e.actor, actors = table.concat(actors, ","), parents = parents }
+        slots.counts = late.slot_counts(slots)
+        return slots
+    end
+
+    -- Skeletal meshes only: effects and sounds attached to the body come and go all the time in a fight.
+    late.slot_counts = function(slots)
+        local skel = engine_class("/Script/Engine.SkeletalMeshComponent")
+        local out = {}
+        for i, p in ipairs(slots.parents) do
+            local n
+            pcall(function()
+                local arr = {}
+                p:GetChildrenComponents(false, arr)
+                n = 0
+                each_of(arr, function(c)
+                    if c:IsA(skel) then
+                        n = n + 1
+                    end
+                end)
+            end)
+            out[i] = tostring(n)
+        end
+        return table.concat(out, ",")
+    end
+
+    late.slots_changed = function()
+        local s = late.costumeSlots
+        if not s then
+            return false
+        end
+        local actors = {}
+        for _, a in ipairs(attached_actors(s.actor)) do
+            actors[#actors + 1] = tostring(address_num(a)) .. "=" .. tostring(full_name(a))
+        end
+        table.sort(actors)
+        return table.concat(actors, ",") ~= s.actors or late.slot_counts(s) ~= s.counts
+    end
+
+    late.costume_changed = function(withRigs)
+        local ch = chars[PLAYER_KEY]
+        if not ch then
+            return false
+        end
+        if late.costumeSlots and late.slots_changed() then
+            late.costumeSlots = nil
+            queue_key(PLAYER_KEY)
+            late.costumeAgainAt = os.clock() * 1000.0 + 1000.0
+            return true
+        end
+        if late.costumeWatch then
+            for _, w in ipairs(late.costumeWatch) do
+                if not still(w.comp, w.full) or mesh_prop(w.comp) ~= w.mesh or late.costume_state(w.comp) ~= w.state then
+                    late.costumeWatch = nil
+                    queue_key(PLAYER_KEY)
+                    -- once more a second later: the new outfit's components may still be on their way
+                    late.costumeAgainAt = os.clock() * 1000.0 + 1000.0
+                    return true
+                end
+            end
+        end
+        if late.costumeAgainAt and os.clock() * 1000.0 >= late.costumeAgainAt then
+            late.costumeAgainAt = nil
+            queue_key(PLAYER_KEY)
+            return true
+        end
+        for _, r in ipairs(withRigs and ch.rigs or {}) do
+            if not still(r.comp, r.full) or r.meshAddr ~= mesh_prop(r.comp) then
+                queue_key(PLAYER_KEY)
+                return true
+            end
+        end
+        return false
     end
 
     -- Collects the next waiting character (with the world search on: every waiting one, in one pass).
@@ -2546,6 +2714,10 @@ do
             Switch.comp = nil
             queue_key(PLAYER_KEY)
         end
+        -- per-costume presets: a costume mesh went away or got another asset (an outfit change)
+        if late.costumeWatch and chars[PLAYER_KEY] then
+            late.costume_changed()
+        end
         -- A kept NPC walked into or out of range.
         if RANGE > 0 and next(keptInRange) ~= nil then
             local origin = player_origin()
@@ -2773,6 +2945,9 @@ local function build_state()
     end
     if switch_on() and Switch.who then
         add("switch\t" .. clean(Switch.who))
+    end
+    if late.costume then
+        add(late.costume:line(clean))
     end
     if switch_on() then
         for key, l in pairs(Switch.links) do
@@ -3289,6 +3464,34 @@ do
     end
 end
 
+-- Per-costume presets (uuepbs_costumes.lua): tells the DLL which costume the player wears, so the preset
+-- linked to it in the Presets tab loads when it is put on. Kept in `late` (local limit).
+if Config.CostumePresets ~= false then
+    local okP, mod = pcall(require, "uuepbs_costumes")
+    if okP and type(mod) == "table" then
+        local okN, Names = pcall(require, "uuepbs_names")
+        late.costumeHoldMs = math.max(0, tonumber(Config.CostumeLoadHoldMs) or 30000)
+        late.costumeCheckMs = math.max(0, tonumber(Config.CostumeCheckIntervalMs) or 0)
+        late.costume = mod.new({
+            settleMs = math.max(0, tonumber(Config.CostumeSteadyMs) or mod.SETTLE_MS),
+            ignore = type(Profile.CostumeIgnore) == "table" and Profile.CostumeIgnore or nil,
+            only = type(Profile.CostumeMeshes) == "table" and Profile.CostumeMeshes or nil,
+            helpers = {
+                mesh_asset = mesh_asset,
+                name_of = name_of,
+                addr_of = address_num,
+                path_of = function(o)
+                    local ok, p = pcall(object_path, o)
+                    return ok and p or name_of(o)
+                end,
+                clean = okN and type(Names) == "table" and Names.clean or nil,
+            },
+        })
+    else
+        say("per-costume presets off: %s", tostring(mod))
+    end
+end
+
 -- Scene copies (uuepbs_copies.lua): the edited character as cutscenes and menu previews show it
 -- (their own actors with the same mesh assets) gets the same sliders. Kept in `late` (local limit).
 if Config.SceneCopies ~= false then
@@ -3459,6 +3662,10 @@ local function tick()
             sweep_characters()
         end
         Switch.tick(now_ms())
+        if late.costume and not late.player_settling() and late.costume:tick(now_ms()) then
+            say("costume: %s (%s)", late.costume.current.label, late.costume.current.key)
+            stateDirty = true
+        end
         check_new_characters(now_ms())
         if wantCandidates then
             candidatesDue, candidatesFull = 0, true
@@ -3489,6 +3696,9 @@ local function tick()
             if watch_characters() then
                 schedule_scan(300)
             end
+        elseif late.costume and late.costumeCheckMs > 0 and late.costumeCheckMs < WATCH_MS and t >= (late.costumeDue or 0) then
+            late.costumeDue = t + math.max(POLL_MS, late.costumeCheckMs)
+            late.costume_changed(true)
         end
         settle_due(t)
         -- One character per tick (the one being edited first), so a crowd arriving at once is
@@ -3689,7 +3899,7 @@ local function rest_of(params, first)
     return table.concat(parts, " ")
 end
 
-local usage = "uuepbs (or ubs) ui | status | rescan | copies | camera | collision [on|off] | hands | list | load <name> | next | prev | save <name> | on | off | compare [on|off] | reset [all] | diag | skin [name] | morph <name> [weight] | ground [on|off|<extra cm>] | physics [follow|off|keep]"
+local usage = "uuepbs (or ubs) ui | status | rescan | copies | camera | collision [on|off] | hands | list | load <name> | next | prev | save <name> | on | off | compare [on|off] | reset [all] | diag | skin [name] | morph <name> [weight] | ground [on|off|<extra cm>] | physics [follow|off|keep] | costume [link <preset> | unlink | autoload on|off | persistent on|off]"
 
 local function console(_, params, out)
     local verb = string.lower(params[1] or "")
@@ -3756,7 +3966,7 @@ local function console(_, params, out)
             late.set_collision(arg == "on")
         end
         reply(string.format("collision follows height: %s\n%s", late.collisionWanted and "on" or "off", late.collision.status()))
-    elseif verb == "load" or verb == "save" or verb == "skin" or verb == "morph" or verb == "reset" or verb == "compare" then
+    elseif verb == "load" or verb == "save" or verb == "skin" or verb == "morph" or verb == "reset" or verb == "compare" or verb == "costume" then
         send_command(verb, rest_of(params, 2), true)
     elseif verb == "ground" then
         -- ubs ground [on | off | <extra cm>]

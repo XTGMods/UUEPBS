@@ -23,11 +23,11 @@ end() { echo "::endgroup::"; }
 CORE=("$S"/core/*.cpp)
 IMGUI_SRC=("$IMGUI/imgui.cpp" "$IMGUI/imgui_draw.cpp" "$IMGUI/imgui_tables.cpp" "$IMGUI/imgui_widgets.cpp")
 
-for t in sculpt changes symmetry mirror preset_library looks names share compare morph_sort body_editor follow camera; do
+for t in sculpt changes symmetry mirror preset_library costumes looks names share compare morph_sort body_editor follow camera; do
   step "test_$t"
   opt=""; [ "$t" = sculpt ] && opt="-O1"
   $CXX -std=c++23 $opt -I"$S" "test_$t.cpp" "${CORE[@]}" -o "$OUT/test_$t"
-  if [ "$t" = preset_library ]; then "$OUT/test_$t" "$OUT/library"; else "$OUT/test_$t"; fi
+  if [ "$t" = preset_library ]; then "$OUT/test_$t" "$OUT/library"; elif [ "$t" = costumes ]; then "$OUT/test_$t" "$OUT/costumes"; else "$OUT/test_$t"; fi
   end
 done
 
@@ -53,7 +53,7 @@ $CXX -std=c++23 -O1 -I"$S" test_audit.cpp "${CORE[@]}" -o "$OUT/test_audit"
 "$OUT/test_audit" "$OUT/roku_cache.txt" "$SCRIPTS/BoneDictionary.json" 184
 end
 
-step "Lua tests (portraits, looks, deformers, physics, camera, collision, copies, hands)"
+step "Lua tests (portraits, looks, deformers, physics, camera, collision, copies, hands, costumes)"
 $LUA portraits_test.lua "$SCRIPTS" "$OUT/portraits"
 $LUA looks_test.lua "$SCRIPTS"
 $LUA deformers_test.lua "$SCRIPTS"
@@ -62,6 +62,7 @@ $LUA camera_test.lua "$SCRIPTS"
 $LUA collision_test.lua "$SCRIPTS"
 $LUA copies_test.lua "$SCRIPTS"
 $LUA hands_test.lua "$SCRIPTS"
+$LUA costumes_test.lua "$SCRIPTS"
 end
 
 step "Lua <-> DLL bridge harness"
@@ -73,7 +74,9 @@ $LUA lua_harness.lua "$SCRIPTS" "$OUT/bridge_peer" "$OUT/bridge" gon
 echo "--- harness mode: gon, mesh asset property unreadable (UE4SS FObjectPtrProperty)"
 mkdir -p "$OUT/bridge_objptr"
 UUEPBS_OBJPTR=1 $LUA lua_harness.lua "$SCRIPTS" "$OUT/bridge_peer" "$OUT/bridge_objptr" gon
-for m in generic nodir broken legacy polaris nobody tekkenedit tekkenjson names sb sbon sbnew; do
+echo "--- harness mode: gon, per-costume timings turned down (CostumeLoadHoldMs 5000, CostumeSteadyMs 0, CostumeCheckIntervalMs 400)"
+UUEPBS_COSTUME_TIMES=1 $LUA lua_harness.lua "$SCRIPTS" "$OUT/bridge_peer" "$OUT/bridge" gon
+for m in generic nodir broken legacy polaris nobody tekkenedit tekkenjson names sb sbon sbnew wuchang; do
   echo "--- harness mode: $m"
   $LUA lua_harness.lua "$SCRIPTS" "$OUT/bridge_peer" "$OUT/bridge" "$m"
 done

@@ -10,6 +10,7 @@
 
 #include "../core/body_groups.hpp"
 #include "../core/changes.hpp"
+#include "../core/costume_presets.hpp"
 #include "../core/history.hpp"
 #include "../core/morphs.hpp"
 #include "../core/preset_library.hpp"
@@ -122,6 +123,8 @@ namespace uuepbs::ui
         using Clock = std::chrono::steady_clock;
 
         void configure(const PresetShelf* shelf, PanelHost* host, TargetSource* targets, std::string version, bool topmost);
+        // Per-costume presets (Presets tab > This costume); nullptr = the section is not shown.
+        void set_costumes(CostumePresets* costumes) { m_costumes = costumes; }
         // Applies the active skin's colours and sizes (the built-in look without a skin).
         static void apply_theme(float dpi);
 
@@ -258,6 +261,10 @@ namespace uuepbs::ui
         // "Share codes" block of the Presets tab: copy a preset as a one-line code, paste one in.
         void draw_share_codes();
         float share_codes_height() const;
+        // "This costume" block of the Presets tab: the player's costume, its preset, linking (costume_presets.hpp).
+        void draw_costume();
+        float costume_height() const;
+        void load_on_player(const std::string& preset); // a costume's preset (the costume is the player's)
         void draw_status();
         void draw_skin_picker();
         void draw_edited_characters();
@@ -363,6 +370,11 @@ namespace uuepbs::ui
         char m_preset_name[96]{};
         std::string m_picked{};
         std::string m_pending{};
+
+        // per-costume presets
+        CostumePresets* m_costumes{};
+        std::vector<CostumePresets::Link> m_costume_links{};
+        Clock::time_point m_costume_time{};
 
         // share codes
         std::optional<share::Decoded> m_import{}; // last code pasted, until applied/saved/cleared

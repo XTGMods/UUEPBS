@@ -138,6 +138,13 @@ namespace uuepbs::bridge
             {
                 state.switch_who = std::string(f[1]);
             }
+            else if (kind == "costume" && f.size() >= 3 && !f[1].empty() && !f[2].empty())
+            {
+                state.costume.path = std::string(f[1]);
+                state.costume.key = std::string(f[2]);
+                state.costume.label = f.size() >= 4 ? std::string(f[3]) : std::string();
+                state.costume.meshes = f.size() >= 5 ? std::string(f[4]) : std::string();
+            }
             else if (kind == "gone" && f.size() >= 2 && !f[1].empty())
             {
                 state.gone.emplace_back(f[1]);

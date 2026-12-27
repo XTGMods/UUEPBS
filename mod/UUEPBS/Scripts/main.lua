@@ -2261,6 +2261,7 @@ do
                     late.costumeWatch[#late.costumeWatch + 1] = { comp = c, full = full_name(c), mesh = mesh_prop(c), state = late.costume_state(c) }
                 end
             end
+            late.costumeSlots = late.costume_slots(e)
         end
         if e.key == PLAYER_KEY and not bodiless.said and (Profile.Target or "") == "" then
             if #built > 0 then
@@ -2324,10 +2325,80 @@ do
         return tostring(shown) .. "|" .. tostring(bones) .. "|" .. tostring(parent)
     end
 
+    -- The player's equipment slots: the actors attached to it and how many components hang from each mesh the
+    -- costume meshes (and attached actors) are attached to. Wuchang equips every armour piece as its own actor
+    -- (DI_MP_Chest05_C...) and component, replaced on each switch or transmog; this changes at once, even while
+    -- the old pieces linger until garbage collection.
+    late.costume_slots = function(e)
+        local actors, parents, seenP = {}, {}, {}
+        local player = e.actor
+        for _, a in ipairs(attached_actors(player)) do
+            actors[#actors + 1] = tostring(address_num(a)) .. "=" .. tostring(full_name(a))
+        end
+        table.sort(actors)
+        local function parent_of(c)
+            local p
+            pcall(function()
+                p = c:GetAttachParent()
+            end)
+            local addr = p ~= nil and alive(p) and address_num(p)
+            if addr and not seenP[addr] then
+                seenP[addr] = true
+                parents[#parents + 1] = p
+            end
+        end
+        for _, c in ipairs(e.comps or {}) do
+            parent_of(c)
+        end
+        local slots = { actor = e.actor, actors = table.concat(actors, ","), parents = parents }
+        slots.counts = late.slot_counts(slots)
+        return slots
+    end
+
+    -- Skeletal meshes only: effects and sounds attached to the body come and go all the time in a fight.
+    late.slot_counts = function(slots)
+        local skel = engine_class("/Script/Engine.SkeletalMeshComponent")
+        local out = {}
+        for i, p in ipairs(slots.parents) do
+            local n
+            pcall(function()
+                local arr = {}
+                p:GetChildrenComponents(false, arr)
+                n = 0
+                each_of(arr, function(c)
+                    if c:IsA(skel) then
+                        n = n + 1
+                    end
+                end)
+            end)
+            out[i] = tostring(n)
+        end
+        return table.concat(out, ",")
+    end
+
+    late.slots_changed = function()
+        local s = late.costumeSlots
+        if not s then
+            return false
+        end
+        local actors = {}
+        for _, a in ipairs(attached_actors(s.actor)) do
+            actors[#actors + 1] = tostring(address_num(a)) .. "=" .. tostring(full_name(a))
+        end
+        table.sort(actors)
+        return table.concat(actors, ",") ~= s.actors or late.slot_counts(s) ~= s.counts
+    end
+
     late.costume_changed = function(withRigs)
         local ch = chars[PLAYER_KEY]
         if not ch then
             return false
+        end
+        if late.costumeSlots and late.slots_changed() then
+            late.costumeSlots = nil
+            queue_key(PLAYER_KEY)
+            late.costumeAgainAt = os.clock() * 1000.0 + 1000.0
+            return true
         end
         if late.costumeWatch then
             for _, w in ipairs(late.costumeWatch) do

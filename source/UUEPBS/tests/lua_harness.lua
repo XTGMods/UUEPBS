@@ -1800,6 +1800,48 @@ if mode == "gon" then
     local _, _, _, meshes6 = costume_of(s)
     check(meshes6:find("SK_Cape", 1, true) and not meshes6:find("SK_Shawl", 1, true),
         "the new outfit's component, arriving a moment after the old one was hidden, is picked up:\n" .. s)
+    -- Wuchang equips each armour piece as an actor of its own attached to the player (DI_MP_Chest05_C...): a
+    -- new one is noticed through the attached-actor list, though no watched mesh changed
+    local slotActor = obj("DI_MP_Chest05_C /Game/Maps/Lvl.Lvl:PersistentLevel.DI_MP_Chest05_C_1")
+    local vestMesh = obj("SkeletalMesh /Game/ROKUv3/Clothes/SK_Vest.SK_Vest", { Skeleton = otherSkeleton })
+    local vestComp = comp("PartsSkeletal", slotActor, vestMesh, { "root", "vest_01" }, { -1, 0 }, true)
+    allComps[#allComps + 1] = vestComp
+    actor._attached = { slotActor }
+    for _ = 1, 16 do loop() end
+    s = run_peer(7, 4, "auto", 5, "dll1", 0, "-", "-", "-")
+    local _, _, _, meshes7 = costume_of(s)
+    check(meshes7:find("SK_Vest", 1, true), "an armour piece on a newly attached actor is picked up:\n" .. s)
+    -- and each new piece is a new component on the body: counted among the body's skeletal mesh children
+    -- (effects attached to the body in a fight are not)
+    body._children = {}
+    body.GetChildrenComponents = function(self, all, arr) for _, c in ipairs(self._children) do arr[#arr + 1] = c end end
+    local function piece(name, path)
+        local m = obj("SkeletalMesh " .. path, { Skeleton = otherSkeleton })
+        local c = comp(name, actor, m, { "root", "piece_01" }, { -1, 0 }, true)
+        c.GetAttachParent = function() return body end
+        c.IsA = function() return true end
+        allComps[#allComps + 1] = c
+        body._children[#body._children + 1] = c
+        return c
+    end
+    local boots = piece("NODE_AddSkeletalMeshComponent-13_15", "/Game/ROKUv3/Clothes/SK_Boots.SK_Boots")
+    actor._attached = nil -- the chest piece taken off
+    for _ = 1, 16 do loop() end
+    local fx = obj("NiagaraComponent /Game/Maps/Lvl.Lvl:PersistentLevel.NiagaraComponent_7")
+    fx.IsA = function() return false end
+    body._children[#body._children + 1] = fx
+    local vis8 = body._vis
+    for _ = 1, 16 do loop() end
+    check(body._vis == vis8, "an effect attached to the body is no costume change: " .. (body._vis - vis8))
+    local gloves = piece("NODE_AddSkeletalMeshComponent-13_16", "/Game/ROKUv3/Clothes/SK_Gloves.SK_Gloves")
+    for _ = 1, 16 do loop() end
+    s = run_peer(7, 4, "auto", 5, "dll1", 0, "-", "-", "-")
+    local _, _, _, meshes8 = costume_of(s)
+    check(meshes8:find("SK_Gloves", 1, true) and meshes8:find("SK_Boots", 1, true) and not meshes8:find("SK_Vest", 1, true),
+        "a new piece attached to the body is picked up:\n" .. s)
+    boots._valid, gloves._valid = false, false
+    body._children, body.GetChildrenComponents = nil, nil
+    vestComp._valid = false
     capeComp._valid = false
     shawlComp._valid = false
     baseComp._valid = false

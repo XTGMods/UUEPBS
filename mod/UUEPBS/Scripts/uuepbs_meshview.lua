@@ -2,13 +2,15 @@
 --
 -- The DLL asks for a component with a bridge_out line "mview <address hex>" while its overlay is on. This
 -- module then sends, a few times a second, what the engine says about that component and the camera:
---   mview <comp> <mesh asset> <camera manager> <x y z> <pitch yaw roll> <scale x y z> <camera x y z> <camera pitch yaw roll> <fov>
+--   mview <comp> <mesh asset> <camera manager> <x y z> <pitch yaw roll> <scale x y z> <camera x y z> <camera pitch yaw roll> <fov> <mesh path>
+-- (the mesh asset's path, "/Game/.../SK_Jacket.SK_Jacket", names it in the sculptor's saved morphs)
 -- The DLL looks for the same numbers in those objects' memory (ComponentToWorld, the camera cache's POV)
 -- and from then on reads them itself every frame, so these reports only need to be occasional.
 -- Nothing here runs while the overlay is off.
 local M = {}
 
-local H = {} -- helpers from main.lua: find_comp(address), mesh_addr(comp), controller(), address_num(obj), say(fmt, ...)
+local H = {} -- helpers from main.lua: find_comp(address), mesh_addr(comp), mesh_path(comp), controller(), address_num(obj), say(fmt, ...)
+local pathOf = { mesh = nil, path = "" } -- the last mesh asset's path (GetFullName once per mesh, not per sample)
 local wanted = nil -- component address (number) the DLL asked for
 local lastLine = nil
 local failures = 0
@@ -56,6 +58,10 @@ function M.sample()
         local p, yw, r = pyr(comp:K2_GetComponentRotation())
         local sx, sy, sz = xyz(comp:K2_GetComponentScale())
         local mesh = H.mesh_addr and H.mesh_addr(comp) or 0
+        if mesh ~= pathOf.mesh then
+            pathOf.mesh = mesh
+            pathOf.path = (H.mesh_path and H.mesh_path(comp) or ""):gsub("[\t\r\n]", " ")
+        end
         local pc = H.controller and H.controller()
         local pcm = pc and pc.PlayerCameraManager
         local pcmAddr = pcm and H.address_num and H.address_num(pcm) or 0
@@ -65,8 +71,8 @@ function M.sample()
             cp, cyw, cr = pyr(pcm:GetCameraRotation())
             fov = tonumber(pcm:GetFOVAngle()) or 90
         end
-        return string.format("mview\t%X\t%X\t%X\t%.4f %.4f %.4f\t%.5f %.5f %.5f\t%.6f %.6f %.6f\t%.4f %.4f %.4f\t%.5f %.5f %.5f\t%.4f", wanted,
-            mesh or 0, pcmAddr or 0, x, y, z, p, yw, r, sx, sy, sz, cx, cy, cz, cp, cyw, cr, fov)
+        return string.format("mview\t%X\t%X\t%X\t%.4f %.4f %.4f\t%.5f %.5f %.5f\t%.6f %.6f %.6f\t%.4f %.4f %.4f\t%.5f %.5f %.5f\t%.4f\t%s", wanted,
+            mesh or 0, pcmAddr or 0, x, y, z, p, yw, r, sx, sy, sz, cx, cy, cz, cp, cyw, cr, fov, pathOf.path)
     end)
     if not ok then
         failures = failures + 1

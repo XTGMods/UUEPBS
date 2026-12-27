@@ -3539,6 +3539,9 @@ if Config.MeshOverlay == true then
                 local m = mesh_asset(comp)
                 return m and address_num(m) or 0
             end,
+            mesh_path = function(comp)
+                return mesh_path(comp)
+            end,
             find_comp = function(addr)
                 for _, list in ipairs({ rigs, late.viewRigs or {} }) do
                     for _, r in ipairs(list) do

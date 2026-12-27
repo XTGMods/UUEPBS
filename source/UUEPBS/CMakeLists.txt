@@ -57,8 +57,10 @@ add_library(UUEPBS SHARED
     src/core/looks.cpp
     src/core/mesh_data.cpp
     src/core/mesh_probe.cpp
+    src/core/mesh_sculpt.cpp
     src/core/bridge.cpp
     src/core/mirror.cpp
+    src/core/morph_file.cpp
     src/core/morph_sort.cpp
     src/core/morphs.cpp
     src/core/portrait_requests.cpp

@@ -197,11 +197,52 @@ static void test_links(const fs::path& presets)
     CHECK(shelf.list().empty());
 }
 
+// Real-time 3D Model Sculptor: morphs per costume, kept with or without a linked preset; the link logic untouched
+static void test_morphs(const fs::path& presets)
+{
+    std::error_code ec;
+    fs::remove_all(presets, ec);
+    fs::create_directories(presets);
+    CostumePresets c;
+    c.set_presets_folder(presets);
+    CostumePresets::Morph m{"Jacket bulge", "_library/morphs/k/Jacket bulge.ubsmorph", "/Game/W/SK_Jacket.SK_Jacket", "Wuch NvJuan Jacket", 0, 17460,
+                            0x1a2b3c4du, 1011, 0.0, 1.0};
+    CHECK(c.add_morph(kSuit, m));
+    CHECK(!c.link_of(kSuit.key)); // a morph is not a linked preset
+    CHECK(c.wear(kSuit, false).kind == Kind::Reset);
+    auto list = c.morphs_of(kSuit.key);
+    CHECK(list.size() == 1 && list[0].positions_crc == 0x1a2b3c4du && list[0].vertices == 17460 && list[0].deltas == 1011);
+    m.deltas = 2000;
+    m.name = "JACKET BULGE"; // same name, any case: replaced
+    CHECK(c.add_morph(kSuit, m) && c.morphs_of(kSuit.key).size() == 1 && c.morphs_of(kSuit.key)[0].deltas == 2000);
+    CostumePresets::Morph other = m;
+    other.name = "Sleeves";
+    other.max = 2.5;
+    CHECK(c.add_morph(kSuit, other) && c.morphs_of(kSuit.key).size() == 2);
+    CHECK(c.link(kSuit, "Curvy") && c.link_of(kSuit.key)->preset == "Curvy" && c.morphs_of(kSuit.key).size() == 2);
+    const std::string text = read_file(c.file());
+    CHECK(text.find("\"morphs\": [") != std::string::npos && text.find("\"positions_crc\": \"1a2b3c4d\"") != std::string::npos);
+    // read back by another instance (and by the parser alone), then the link goes and the morphs stay
+    CostumePresets again;
+    again.set_presets_folder(presets);
+    list = again.morphs_of(kSuit.key);
+    CHECK(list.size() == 2 && list[1].name == "Sleeves" && list[1].max == 2.5 && list[0].mesh == "/Game/W/SK_Jacket.SK_Jacket");
+    CHECK(again.unlink(kSuit.key) && again.morphs_of(kSuit.key).size() == 2);
+    CostumePresets::Data d;
+    CHECK(CostumePresets::parse(read_file(again.file()), d) && d.links.empty() && d.morphs.size() == 1 && d.morphs[kSuit.key].label == "Eve Suit 08");
+    CHECK(CostumePresets::serialize(d) == read_file(again.file()));
+    CHECK(again.remove_morph(kSuit.key, "sleeves") && !again.remove_morph(kSuit.key, "sleeves") && again.morphs_of(kSuit.key).size() == 1);
+    CHECK(again.remove_morph(kSuit.key, "Jacket bulge") && again.morphs_of(kSuit.key).empty());
+    CHECK(CostumePresets::parse(read_file(again.file()), d) && d.morphs.empty() && read_file(again.file()).find("\"costumes\": {}") != std::string::npos);
+    CHECK(!again.add_morph(kSuit, CostumePresets::Morph{})); // no name, no file
+}
+
 int main(int argc, char** argv)
 {
     const fs::path root = argc > 1 ? fs::path(argv[1]) : fs::temp_directory_path() / "uuepbs_costumes_test";
     test_file();
     test_links(root / "UUEPBS Presets");
+    test_morphs(root / "UUEPBS Presets morphs");
     std::printf(g_fail ? "%d failure(s)\n" : "costume presets: all checks passed\n", g_fail);
     return g_fail ? 1 : 0;
 }

@@ -1,11 +1,12 @@
-# Mesh overlay prototype (Morphs tab)
+# Mesh overlay and Real-time 3D Model Sculptor
 
-A first step towards a runtime morph creator: read a character mesh's vertices and bone weights out of the
-running game, draw them over the character, and pick vertices by bone weight or with a brush.
+Read a character mesh's vertices and bone weights out of the running game, draw them over the character,
+pick vertices by bone weight or with a brush, sculpt the selection (move, rotate, scale) and save the result
+as a morph of the costume. The tab is called **Real-time 3D Model Sculptor** (it was "Morphs").
 
 Status: **prototype, off by default** (`MeshOverlay = true` in `config.lua`, then restart the game).
-Built and host tested; not yet tried in a game. The first target is Stellar Blade (UE 4.26, D3D12), but
-nothing is specific to it.
+Reading, picking and the input block work in Wuchang (UE 5.1). The sculptor is built and host tested, not yet
+tried in a game. Nothing is specific to one game.
 
 ## How it works
 
@@ -104,6 +105,59 @@ Not covered: games that poll `GetAsyncKeyState` / `GetKeyboardState`, or read Di
 5.4+'s optional GameInput plugin). A key held while blocking starts is still down for the game until it is
 pressed again.
 
+## Sculpting (first version)
+
+In Pick mode, with the mouse over the game:
+
+| Action | Mouse | Keys (as in Blender) |
+| --- | --- | --- |
+| Move the selection | Shift + left drag | G, then move the mouse |
+| Rotate it | Shift + middle drag (right = clockwise) | R, then go round the pivot |
+| Scale it | Shift + wheel (10 % a notch) | S, then away from / towards the pivot |
+| Hold to a world axis | | X / Y / Z during G / R / S (again: free) |
+| Keep / cancel | let go of the button | click or Enter / right click or Esc |
+| Undo / redo | | Ctrl+Z / Ctrl+Y or Ctrl+Shift+Z |
+
+- The pivot is the selection's mean point; free moves and rotations are in the camera's plane, like Blender.
+- The change is made in the world the player sees and taken back into each vertex's reference pose through
+  the inverse of its own blended skinning matrix (`core/mesh_sculpt`), so it rides along with every pose
+  afterwards, as a morph target does.
+- Undo keeps 10 steps; wheel notches in a row are one step. The keys (Ctrl+Z included) only work while the
+  UUEPBS window is open, and not while one of its text fields has the keyboard. On the sculptor tab Ctrl+Z
+  undoes the sculpt; on the other tabs it still undoes slider edits (that undo existed already).
+- Each mesh keeps its sculpt while the game runs (by its positions: switching meshes and back keeps it).
+- The sculpt shows in the overlay only. The game's own mesh is not changed yet (see Next steps).
+
+### Saved morphs
+
+**Save as morph** writes the vertices that moved to
+`<presets>\_library\morphs\<costume key>\<name>.ubsmorph` and lists it with the costume worn in
+`<presets>\_library\costumes.json` (a `"morphs"` array next to the costume's `"preset"`, which may be `""`):
+name, file, mesh asset path, mesh label, LOD, vertex count, positions CRC, delta count, slider range
+(`min` 0, `max` 1). It needs per-costume presets (`CostumePresets`), since morphs belong to a costume.
+**Load** puts a saved morph back on the mesh as read (one undo step); a morph made on other positions (a mod
+update, a replacer, another LOD) is refused instead of drawing spikes. Selections stay `.txt` files
+(`_mesh_selections`).
+
+The `.ubsmorph` file (`core/morph_file.hpp`), little-endian, version 1:
+
+| Offset | Size | |
+| --- | --- | --- |
+| 0 | 8 | `UBSMORPH` |
+| 8 | 4 | version (1) |
+| 12 | 4 | header size: where the deltas start (40 + path, rounded up to 4) |
+| 16 | 4 | LOD |
+| 20 | 4 | vertex count of that LOD |
+| 24 | 4 | CRC32 of the reference positions as read (float x y z per vertex) |
+| 28 | 4 | delta count |
+| 32 | 4 | flags (bit 0: normal deltas) |
+| 36 | 4 | mesh path length, then the path (UTF-8), zero-padded to 4 |
+| header | 28 each | uint32 vertex, float3 position delta, float3 normal delta (UE's `FMorphTargetDelta` fields) |
+| end - 4 | 4 | CRC32 of every byte before it |
+
+Written atomically (a temporary file, then renamed over the old one). Normal deltas are the change of the
+area-weighted vertex normals, so a vertex next to a moved one can have a normal delta and no position delta.
+
 ## Known limits of the prototype
 
 - Morph targets (and cloth, and anything the game does in a mesh deformer) are not applied to the drawn
@@ -126,11 +180,11 @@ pressed again.
 4. Pick mode on, brush over a part, check the selection table.
 5. If anything fails, send `native\UUEPBS.log` (the "mesh overlay:" lines list every offset that was found).
 
-## Next steps (not in this prototype)
+## Next steps
 
-- Morph creation from a selection: per-vertex deltas (push along the normal, scale about the selection's
-  centre, offset), falloff from the brush, saved per mesh.
-- Applying created morphs at runtime: the engine's morph buffers are built from `UMorphTarget` data when the
+- Soft selection (falloff from the selection's edge), push along the normal, symmetry.
+- A slider per saved morph (the range is already in the JSON).
+- Applying created morphs to the game's mesh at runtime: the engine's morph buffers are built from `UMorphTarget` data when the
   mesh's render resources initialise; a runtime morph needs either a new `UMorphTarget` plus a render resource
   rebuild, or writing deltas into the GPU skin cache. This is the hard part and needs its own investigation.
 - Normals (from the tangent buffer) for back-face culling and "push along the normal".

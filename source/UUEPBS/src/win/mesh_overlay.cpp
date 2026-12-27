@@ -2,6 +2,8 @@
 #include "mesh_overlay.hpp"
 
 #include "../core/mesh_probe.hpp"
+#include "../core/mesh_sculpt.hpp"
+#include "../core/morph_file.hpp"
 #include "../core/presets.hpp"
 #include "../core/registry.hpp"
 #include "gpu_readback.hpp"
@@ -22,6 +24,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <map>
 #include <mutex>
 #include <thread>
 
@@ -46,6 +49,16 @@ namespace uuepbs::overlay
         std::vector<uint8_t> g_selected;
         mesh::Lod g_lod; // read under g_lock by selection helpers; written by the overlay thread
         std::string g_export_folder;
+        struct Pending
+        {
+            SculptCommand command;
+            std::string name;
+        };
+        std::vector<Pending> g_commands; // from the window, carried out by the overlay thread
+        MorphStore g_store;
+        Clock::time_point g_window_frame{}; // the window last drawn (the sculpt keys only work while it is)
+        bool g_text_input{};
+        std::atomic<bool> g_owns_undo{false};
         std::atomic<bool> g_running{false};
         std::thread g_thread;
 
@@ -487,10 +500,21 @@ namespace uuepbs::overlay
         struct Input
         {
             float x{-1}, y{-1};
-            bool add{}, remove{};
-            float wheel{};
+            bool add{}, remove{}; // left / right button held (brush)
+            bool middle{};
+            bool left_shift{}, middle_shift{}; // pressed with Shift: move / rotate the selection
+            int left_clicks{}, right_clicks{}, middle_clicks{}; // presses since the last frame
+            float wheel{}, wheel_shift{};      // notches; with Shift: scale the selection
         };
-        Input g_input; // overlay thread only
+        Input g_input; // overlay thread only (the window procedure runs there too)
+
+        void release_if_idle()
+        {
+            if (!g_input.add && !g_input.remove && !g_input.middle)
+            {
+                ReleaseCapture();
+            }
+        }
 
         LRESULT CALLBACK proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         {
@@ -503,23 +527,40 @@ namespace uuepbs::overlay
                 g_input.y = static_cast<float>(GET_Y_LPARAM(lp));
                 return 0;
             case WM_LBUTTONDOWN:
+            case WM_LBUTTONDBLCLK:
                 g_input.add = true;
+                g_input.left_shift = (wp & MK_SHIFT) != 0;
+                ++g_input.left_clicks;
                 SetCapture(hwnd);
                 return 0;
             case WM_LBUTTONUP:
                 g_input.add = false;
-                ReleaseCapture();
+                release_if_idle();
                 return 0;
             case WM_RBUTTONDOWN:
+            case WM_RBUTTONDBLCLK:
                 g_input.remove = true;
+                ++g_input.right_clicks;
                 SetCapture(hwnd);
                 return 0;
             case WM_RBUTTONUP:
                 g_input.remove = false;
-                ReleaseCapture();
+                release_if_idle();
+                return 0;
+            case WM_MBUTTONDOWN:
+            case WM_MBUTTONDBLCLK:
+                g_input.middle = true;
+                g_input.middle_shift = (wp & MK_SHIFT) != 0;
+                ++g_input.middle_clicks;
+                SetCapture(hwnd);
+                return 0;
+            case WM_MBUTTONUP:
+                g_input.middle = false;
+                release_if_idle();
                 return 0;
             case WM_MOUSEWHEEL:
-                g_input.wheel += static_cast<float>(GET_WHEEL_DELTA_WPARAM(wp)) / WHEEL_DELTA;
+                ((GET_KEYSTATE_WPARAM(wp) & MK_SHIFT) ? g_input.wheel_shift : g_input.wheel) +=
+                    static_cast<float>(GET_WHEEL_DELTA_WPARAM(wp)) / WHEEL_DELTA;
                 return 0;
             case WM_SETCURSOR:
                 SetCursor(LoadCursorW(nullptr, IDC_CROSS));
@@ -577,6 +618,13 @@ namespace uuepbs::overlay
             void hide()
             {
                 input_block::set(false, nullptr, nullptr); // the game gets its input back whenever the overlay is not up
+                g_owns_undo.store(false);
+                if (m_sculpt && m_sculpt->active())
+                {
+                    m_sculpt->cancel(); // a transform does not outlive the overlay (alt-tab, window closed)
+                    sync();
+                }
+                m_drag = Drag::None;
                 if (m_visible)
                 {
                     ShowWindow(m_hwnd, SW_HIDE);
@@ -798,11 +846,29 @@ namespace uuepbs::overlay
                     }
                 }
 
-                // ---- picking
+                // ---- picking and sculpting
                 std::vector<uint8_t> selected;
+                Input in;
+                bool keys = false;
                 {
                     std::lock_guard guard(g_lock);
-                    if (s.pick && (g_input.add || g_input.remove) && g_input.x >= 0)
+                    in = g_input;
+                    g_input.left_clicks = g_input.right_clicks = g_input.middle_clicks = 0;
+                    g_input.wheel_shift = 0.0f;
+                    keys = Clock::now() - g_window_frame < std::chrono::milliseconds(500) && !g_text_input;
+                }
+                POINT cursor{};
+                GetCursorPos(&cursor);
+                const bool over = cursor.x >= origin.x && cursor.y >= origin.y && cursor.x < origin.x + cw && cursor.y < origin.y + ch;
+                // the sculpt keys: only while picking with the mouse over the game and the window open
+                keys = keys && s.pick && over;
+                g_owns_undo.store(keys);
+                commands();
+                const bool busy = sculpt_frame(s, in, keys, view, pose, to_world);
+                {
+                    std::lock_guard guard(g_lock);
+                    const bool brush = s.pick && !busy && !m_swallow && !in.left_shift;
+                    if (brush && (g_input.add || g_input.remove) && g_input.x >= 0)
                     {
                         const auto hit = mesh::brush(m_screen, m_visible_mask, g_input.x, g_input.y, s.brush);
                         g_selected.resize(n, 0);
@@ -866,6 +932,18 @@ namespace uuepbs::overlay
                 g_status.pose_source = m_pose_source;
                 g_status.input_block = g_settings.pick && g_settings.block_input ? input_block::describe() : std::string();
                 g_status.frame_ms = g_status.frame_ms * 0.9 + ms * 0.1;
+                g_status.mesh_path = m_mesh_path;
+                g_status.tool = m_drag == Drag::None ? std::string() : m_tool_text;
+                if (m_sculpt)
+                {
+                    if (++m_moved_tick % 10 == 0 || m_drag != Drag::None || m_sculpt_changed)
+                    {
+                        g_status.sculpted = m_sculpt->moved();
+                        m_sculpt_changed = false;
+                    }
+                    g_status.undo_steps = m_sculpt->undo_steps();
+                    g_status.redo_steps = m_sculpt->redo_steps();
+                }
                 if (count != g_status.selected || (count && ++m_share_tick % 15 == 0))
                 {
                     g_status.selection = mesh::selection_bones(g_lod, selected);
@@ -876,6 +954,12 @@ namespace uuepbs::overlay
             void load(const bridge::MeshViewSample& sample, const RigChoice& choice, int lod, bool dbl)
             {
                 (void)dbl;
+                if (m_sculpt && m_sculpt->active())
+                {
+                    m_sculpt->cancel();
+                }
+                m_sculpt = nullptr;
+                m_drag = Drag::None;
                 m_rig = sample.component;
                 m_mesh = sample.mesh;
                 m_ok = false;
@@ -884,7 +968,11 @@ namespace uuepbs::overlay
                 {
                     std::lock_guard guard(g_lock);
                     g_reload = false;
+                    const std::string said = g_status.sculpt_message;
+                    const uint64_t revision = g_status.sculpt_revision;
                     g_status = Status{};
+                    g_status.sculpt_message = said;
+                    g_status.sculpt_revision = revision;
                     g_status.state = "reading the mesh";
                     g_status.rig = choice.address;
                     g_status.rig_label = choice.label;
@@ -918,6 +1006,18 @@ namespace uuepbs::overlay
                     }
                     m_edges = mesh::unique_edges(m_lod.indices);
                     m_ok = true;
+                    // the sculpt of this mesh, kept while the game runs (by its positions: another LOD or a changed
+                    // mesh starts its own); read again, the mesh shows it again
+                    mesh::Sculpt& sc = m_sculpts[morph::positions_crc(m_lod.positions)];
+                    if (sc.vertex_count() != m_lod.vertex_count())
+                    {
+                        sc.reset(m_lod.positions);
+                    }
+                    m_sculpt = &sc;
+                    m_lod.positions = sc.positions();
+                    m_lod_index = r.lod_index;
+                    m_mesh_path = sample.mesh_path;
+                    m_sculpt_changed = true;
                     state = "showing";
                 }
                 else
@@ -1001,6 +1101,30 @@ namespace uuepbs::overlay
                         m_canvas.blend(x, wh - 1, 0x80FF8C1Au);
                     }
                 }
+                if (m_drag != Drag::None && m_pivot_screen.depth >= 1.0f)
+                {
+                    // the transform: the pivot, the axis it is held to, and (rotate / scale) a line to the mouse
+                    const float cx = m_pivot_screen.x - ox, cy = m_pivot_screen.y - oy;
+                    if (m_axis >= 0 && m_axis_ok)
+                    {
+                        static constexpr uint32_t kAxis[3] = {0xFFE04848u, 0xFF70C040u, 0xFF4878E0u}; // X red, Y green, Z blue
+                        m_canvas.line(cx - m_axis_dir[0] * 1500.0f, cy - m_axis_dir[1] * 1500.0f, cx + m_axis_dir[0] * 1500.0f,
+                                      cy + m_axis_dir[1] * 1500.0f, kAxis[m_axis]);
+                    }
+                    const mesh::Sculpt::Tool tool = m_sculpt ? m_sculpt->tool() : mesh::Sculpt::Tool::None;
+                    if (m_drag == Drag::Modal && tool != mesh::Sculpt::Tool::Move)
+                    {
+                        float mx, my;
+                        {
+                            std::lock_guard guard(g_lock);
+                            mx = g_input.x;
+                            my = g_input.y;
+                        }
+                        m_canvas.line(cx, cy, mx - ox, my - oy, 0x99FFFFFFu);
+                    }
+                    m_canvas.dot(cx, cy, 7, 0xFF000000u);
+                    m_canvas.dot(cx, cy, 5, 0xFFFFFFFFu);
+                }
             }
 
             void present(int x, int y, int w, int h, bool pick)
@@ -1043,6 +1167,408 @@ namespace uuepbs::overlay
             int m_ctw{-1}, m_pov{-1};
             double m_ctw_sample{}, m_pov_sample{};
             uint32_t m_share_tick{0};
+
+            // ---- the sculpt (Real-time 3D Model Sculptor)
+            enum class Drag
+            {
+                None,
+                ShiftMove,   // Shift + left button held
+                ShiftRotate, // Shift + middle button held
+                Modal,       // G / R / S: the mouse drives it until a click / Enter (keep) or right click / Esc (cancel)
+            };
+            std::map<uint32_t, mesh::Sculpt> m_sculpts; // by the mesh's positions_crc
+            mesh::Sculpt* m_sculpt{};                     // the shown mesh's
+            std::string m_mesh_path;
+            int m_lod_index{-1};
+            Drag m_drag{Drag::None};
+            float m_start_x{}, m_start_y{};
+            double m_pivot[3]{};
+            mesh::Screen m_pivot_screen;
+            int m_axis{-1}; // -1 free, 0 1 2 = world X Y Z
+            float m_axis_dir[2]{};
+            bool m_axis_ok{};
+            bool m_key_down[256]{};
+            bool m_swallow{}; // a click ended a transform: the brush waits for the buttons to come up
+            Clock::time_point m_last_wheel{};
+            std::string m_tool_text;
+            uint32_t m_moved_tick{};
+            bool m_sculpt_changed{};
+
+            void sync()
+            {
+                if (m_sculpt && m_sculpt->positions().size() == m_lod.positions.size())
+                {
+                    m_lod.positions = m_sculpt->positions();
+                    m_sculpt_changed = true;
+                }
+            }
+
+            static void say(const std::string& text)
+            {
+                std::lock_guard guard(g_lock);
+                g_status.sculpt_message = text;
+                ++g_status.sculpt_revision;
+            }
+
+            std::vector<uint32_t> selection()
+            {
+                std::vector<uint32_t> out;
+                std::lock_guard guard(g_lock);
+                for (size_t v = 0; v < g_selected.size(); ++v)
+                {
+                    if (g_selected[v])
+                    {
+                        out.push_back(static_cast<uint32_t>(v));
+                    }
+                }
+                return out;
+            }
+
+            mesh::Screen screen_of(const mesh::View& view, const double p[3])
+            {
+                std::vector<mesh::Screen> out;
+                mesh::project(view, {static_cast<float>(p[0]), static_cast<float>(p[1]), static_cast<float>(p[2])}, out);
+                return out.empty() ? mesh::Screen{} : out[0];
+            }
+
+            void describe_tool()
+            {
+                const mesh::Sculpt::Tool t = m_sculpt ? m_sculpt->tool() : mesh::Sculpt::Tool::None;
+                m_tool_text = t == mesh::Sculpt::Tool::Move ? "Move" : t == mesh::Sculpt::Tool::Rotate ? "Rotate" : "Scale";
+                if (m_axis >= 0)
+                {
+                    m_tool_text += std::string(" along ") + "XYZ"[m_axis];
+                }
+                m_tool_text += m_drag == Drag::Modal ? ": click or Enter keeps it, right click or Esc cancels (X / Y / Z hold it to an axis)"
+                                                     : ": let go of the button to keep it";
+            }
+
+            bool start(mesh::Sculpt::Tool tool, Drag mode, const Input& in, const mesh::View& view, const std::vector<mesh::Mat>& pose,
+                       const mesh::Mat& to_world)
+            {
+                const std::vector<uint32_t> verts = selection();
+                if (verts.empty())
+                {
+                    say("Select vertices first (left button in Pick mode), then move, rotate or scale them.");
+                    return false;
+                }
+                const std::vector<mesh::Mat> skinning = mesh::skinning_matrices(m_bind, pose);
+                const auto world_of = [&](uint32_t v) { return mesh::vertex_matrix(m_lod, skinning, v, to_world); };
+                if (!m_sculpt->begin(tool, verts, world_of, m_pivot))
+                {
+                    return false;
+                }
+                m_drag = mode;
+                m_start_x = in.x;
+                m_start_y = in.y;
+                m_axis = -1;
+                m_pivot_screen = screen_of(view, m_pivot);
+                describe_tool();
+                return true;
+            }
+
+            void finish(bool keep, bool merge = false)
+            {
+                if (keep)
+                {
+                    m_sculpt->commit(merge);
+                }
+                else
+                {
+                    m_sculpt->cancel();
+                }
+                m_drag = Drag::None;
+                if (!merge)
+                {
+                    m_last_wheel = {};
+                }
+                sync();
+            }
+
+            // The world matrix of the transform going on, from where the mouse started to (mx, my).
+            mesh::Mat transform_for(const mesh::View& view, float mx, float my)
+            {
+                const mesh::Axes ax = mesh::view_axes(view);
+                const mesh::Screen& ps = m_pivot_screen;
+                double axis[3] = {0, 0, 0};
+                m_axis_ok = false;
+                if (m_axis >= 0)
+                {
+                    axis[m_axis] = 1.0;
+                    const double tip[3] = {m_pivot[0] + axis[0] * 10.0, m_pivot[1] + axis[1] * 10.0, m_pivot[2] + axis[2] * 10.0};
+                    const mesh::Screen t = screen_of(view, tip);
+                    const float dx = t.x - ps.x, dy = t.y - ps.y, len = std::sqrt(dx * dx + dy * dy);
+                    if (t.depth >= 1.0f && ps.depth >= 1.0f && len > 1e-3f)
+                    {
+                        m_axis_dir[0] = dx / len;
+                        m_axis_dir[1] = dy / len;
+                        m_axis_ok = true;
+                    }
+                }
+                const double dx = mx - m_start_x, dy = my - m_start_y;
+                switch (m_sculpt->tool())
+                {
+                case mesh::Sculpt::Tool::Move:
+                {
+                    if (m_axis < 0)
+                    {
+                        const double px = mesh::pixel_size(view, ps.depth);
+                        return mesh::translation((ax.right[0] * dx - ax.up[0] * dy) * px, (ax.right[1] * dx - ax.up[1] * dy) * px,
+                                                 (ax.right[2] * dx - ax.up[2] * dy) * px);
+                    }
+                    if (!m_axis_ok)
+                    {
+                        return mesh::Mat{}; // the axis points at the camera: nothing to drag along
+                    }
+                    // the mouse's movement along the axis as drawn, in centimetres along the axis
+                    const double tip[3] = {m_pivot[0] + axis[0] * 10.0, m_pivot[1] + axis[1] * 10.0, m_pivot[2] + axis[2] * 10.0};
+                    const mesh::Screen t = screen_of(view, tip);
+                    const double sx = t.x - ps.x, sy = t.y - ps.y, len2 = sx * sx + sy * sy;
+                    const double cm = len2 > 1e-6 ? (dx * sx + dy * sy) / len2 * 10.0 : 0.0;
+                    return mesh::translation(axis[0] * cm, axis[1] * cm, axis[2] * cm);
+                }
+                case mesh::Sculpt::Tool::Rotate:
+                {
+                    double angle = m_drag == Drag::ShiftRotate ? -dx * 0.01 // drag right: clockwise, like turning a knob
+                                                               : mesh::screen_angle(ps.x, ps.y, mx, my) - mesh::screen_angle(ps.x, ps.y, m_start_x, m_start_y);
+                    if (m_axis < 0)
+                    {
+                        return mesh::rotation_about(m_pivot, ax.forward, angle);
+                    }
+                    // turns the way the mouse goes round the pivot whichever way the axis points
+                    const double facing = axis[0] * ax.forward[0] + axis[1] * ax.forward[1] + axis[2] * ax.forward[2];
+                    angle *= facing >= 0.0 ? 1.0 : -1.0;
+                    return mesh::rotation_about(m_pivot, axis, angle);
+                }
+                case mesh::Sculpt::Tool::Scale:
+                {
+                    const double d0 = std::max(std::hypot(static_cast<double>(m_start_x - ps.x), static_cast<double>(m_start_y - ps.y)), 5.0);
+                    const double f = std::hypot(static_cast<double>(mx - ps.x), static_cast<double>(my - ps.y)) / d0;
+                    return m_axis < 0 ? mesh::scale_about(m_pivot, f) : mesh::scale_along(m_pivot, axis, f);
+                }
+                default:
+                    return mesh::Mat{};
+                }
+            }
+
+            // The sculpt tools for this frame; true while a transform goes on (the brush waits meanwhile).
+            bool sculpt_frame(const Settings& s, const Input& in, bool keys, const mesh::View& view, const std::vector<mesh::Mat>& pose,
+                              const mesh::Mat& to_world)
+            {
+                if (!in.add && !in.remove)
+                {
+                    m_swallow = false;
+                }
+                static constexpr int kKeys[] = {'G', 'R', 'S', 'X', 'Y', 'Z', VK_RETURN, VK_ESCAPE};
+                bool pressed[256]{};
+                for (const int vk : kKeys)
+                {
+                    const bool d = keys && (GetAsyncKeyState(vk) & 0x8000) != 0;
+                    pressed[vk] = d && !m_key_down[vk];
+                    m_key_down[vk] = d;
+                }
+                const auto held = [&](int vk) { return keys && (GetAsyncKeyState(vk) & 0x8000) != 0; };
+                const bool ctrl = held(VK_CONTROL), shift = held(VK_SHIFT), alt = held(VK_MENU);
+                if (!m_sculpt || !s.pick)
+                {
+                    if (m_sculpt && m_sculpt->active())
+                    {
+                        finish(false);
+                    }
+                    m_drag = Drag::None;
+                    return false;
+                }
+                mesh::Sculpt& sc = *m_sculpt;
+                using Tool = mesh::Sculpt::Tool;
+
+                // undo / redo: Ctrl+Z, Ctrl+Y or Ctrl+Shift+Z (Ctrl+Z during a transform cancels it)
+                if (ctrl && !alt && (pressed['Z'] || pressed['Y']))
+                {
+                    const bool redo = pressed['Y'] || shift;
+                    const bool was = sc.active();
+                    const bool did = redo ? sc.redo() : sc.undo();
+                    m_drag = Drag::None;
+                    sync();
+                    say(!did ? (redo ? "Nothing to redo" : "Nothing to undo")
+                             : was ? "Transform cancelled"
+                                   : (redo ? "Redone (" : "Undone (") + std::to_string(sc.undo_steps()) + " undo / " + std::to_string(sc.redo_steps()) +
+                                         " redo steps left)");
+                    return false;
+                }
+
+                // Blender's keys: G move, R rotate, S scale; again with another key switches the tool
+                const Tool key_tool = ctrl || alt ? Tool::None : pressed['G'] ? Tool::Move : pressed['R'] ? Tool::Rotate : pressed['S'] ? Tool::Scale : Tool::None;
+                if (key_tool != Tool::None && in.x >= 0 && (m_drag == Drag::None || m_drag == Drag::Modal))
+                {
+                    if (m_drag == Drag::Modal)
+                    {
+                        if (sc.tool() == key_tool)
+                        {
+                            return true;
+                        }
+                        const float sx = m_start_x, sy = m_start_y;
+                        finish(false);
+                        if (start(key_tool, Drag::Modal, in, view, pose, to_world))
+                        {
+                            m_start_x = sx;
+                            m_start_y = sy;
+                        }
+                    }
+                    else
+                    {
+                        start(key_tool, Drag::Modal, in, view, pose, to_world);
+                    }
+                }
+                // Shift + left drag moves, Shift + middle drag rotates
+                if (m_drag == Drag::None && in.left_clicks > 0 && in.left_shift && in.add && in.x >= 0)
+                {
+                    start(Tool::Move, Drag::ShiftMove, in, view, pose, to_world);
+                }
+                else if (m_drag == Drag::None && in.middle_clicks > 0 && in.middle_shift && in.middle && in.x >= 0)
+                {
+                    start(Tool::Rotate, Drag::ShiftRotate, in, view, pose, to_world);
+                }
+                // Shift + wheel scales, a notch at a time (notches in a row are one undo step)
+                if (m_drag == Drag::None && in.wheel_shift != 0.0f)
+                {
+                    const bool merge = m_last_wheel != Clock::time_point{} && Clock::now() - m_last_wheel < std::chrono::milliseconds(1200);
+                    if (start(Tool::Scale, Drag::Modal, in, view, pose, to_world))
+                    {
+                        sc.transform(mesh::scale_about(m_pivot, std::pow(1.1, static_cast<double>(in.wheel_shift))));
+                        finish(true, merge);
+                        m_last_wheel = Clock::now();
+                    }
+                    return false;
+                }
+                if (m_drag == Drag::None)
+                {
+                    return false;
+                }
+
+                if (m_drag == Drag::Modal)
+                {
+                    for (int k = 0; k < 3; ++k)
+                    {
+                        if (pressed['X' + k])
+                        {
+                            m_axis = m_axis == k ? -1 : k;
+                            describe_tool();
+                        }
+                    }
+                }
+                m_pivot_screen = screen_of(view, m_pivot);
+                if (in.x >= 0)
+                {
+                    sc.transform(transform_for(view, in.x, in.y));
+                    sync();
+                }
+                // keep or drop it
+                if (m_drag == Drag::ShiftMove && !in.add)
+                {
+                    finish(true);
+                }
+                else if (m_drag == Drag::ShiftRotate && !in.middle)
+                {
+                    finish(true);
+                }
+                else if (m_drag == Drag::Modal && (in.left_clicks > 0 || pressed[VK_RETURN]))
+                {
+                    m_swallow = in.left_clicks > 0;
+                    finish(true);
+                }
+                else if (m_drag == Drag::Modal && (in.right_clicks > 0 || pressed[VK_ESCAPE]))
+                {
+                    m_swallow = in.right_clicks > 0;
+                    finish(false);
+                }
+                return m_drag != Drag::None || m_swallow;
+            }
+
+            // What the window asked for (undo buttons, save / load / delete a morph).
+            void commands()
+            {
+                std::vector<Pending> todo;
+                MorphStore store;
+                {
+                    std::lock_guard guard(g_lock);
+                    todo.swap(g_commands);
+                    if (!todo.empty())
+                    {
+                        store = g_store;
+                    }
+                }
+                for (const Pending& p : todo)
+                {
+                    if (!m_sculpt)
+                    {
+                        say("Show the overlay and read a mesh first.");
+                        continue;
+                    }
+                    mesh::Sculpt& sc = *m_sculpt;
+                    if (sc.active())
+                    {
+                        finish(false);
+                    }
+                    switch (p.command)
+                    {
+                    case SculptCommand::Undo:
+                        say(sc.undo() ? "Undone" : "Nothing to undo");
+                        break;
+                    case SculptCommand::Redo:
+                        say(sc.redo() ? "Redone" : "Nothing to redo");
+                        break;
+                    case SculptCommand::Clear:
+                        say(sc.clear() ? "The mesh is back as it was read (Ctrl+Z brings the sculpt back)" : "Nothing is sculpted");
+                        break;
+                    case SculptCommand::Save:
+                    {
+                        const morph::File f = morph::make(m_mesh_path, m_lod_index, sc.rest(), sc.positions(), m_lod.indices);
+                        if (f.deltas.empty())
+                        {
+                            say("Nothing is sculpted yet: there is no morph to save.");
+                            break;
+                        }
+                        if (!store.save)
+                        {
+                            say("Morphs cannot be saved here (no presets folder).");
+                            break;
+                        }
+                        std::string label, file;
+                        {
+                            std::lock_guard guard(g_lock);
+                            label = g_status.rig_label;
+                        }
+                        const std::string why = store.save(p.name, label, f, file);
+                        say(why.empty() ? "Saved '" + p.name + "' (" + std::to_string(f.deltas.size()) + " vertices) to " + file : why);
+                        break;
+                    }
+                    case SculptCommand::Load:
+                    {
+                        morph::File f;
+                        std::string why = store.load ? store.load(p.name, f) : std::string("Morphs cannot be loaded here.");
+                        std::vector<float> shape = sc.rest();
+                        if (why.empty() && !morph::apply(f, sc.rest(), shape, 1.0f, &why))
+                        {
+                            why = "'" + p.name + "' does not fit this mesh: " + why;
+                        }
+                        if (why.empty())
+                        {
+                            sc.set_positions(shape);
+                            why = "Loaded '" + p.name + "' (Ctrl+Z takes it off again)";
+                        }
+                        say(why);
+                        break;
+                    }
+                    case SculptCommand::Delete:
+                    {
+                        const std::string why = store.remove ? store.remove(p.name) : std::string("Morphs cannot be deleted here.");
+                        say(why.empty() ? "Deleted '" + p.name + "'" : why);
+                        break;
+                    }
+                    }
+                    sync();
+                }
+            }
         };
     } // namespace
 
@@ -1221,6 +1747,12 @@ namespace uuepbs::overlay
         g_export_folder = folder;
     }
 
+    void set_morph_store(MorphStore store)
+    {
+        std::lock_guard guard(g_lock);
+        g_store = std::move(store);
+    }
+
     namespace
     {
         class ControlImpl final : public Control
@@ -1244,6 +1776,30 @@ namespace uuepbs::overlay
                 }
                 return folder.empty() ? std::string() : overlay::export_selection(folder);
             }
+            void sculpt(SculptCommand command, const std::string& name) override
+            {
+                std::lock_guard guard(g_lock);
+                if (g_commands.size() < 16)
+                {
+                    g_commands.push_back({command, name});
+                }
+            }
+            std::vector<MorphInfo> morphs() override
+            {
+                std::function<std::vector<MorphInfo>()> list;
+                {
+                    std::lock_guard guard(g_lock);
+                    list = g_store.list;
+                }
+                return list ? list() : std::vector<MorphInfo>{};
+            }
+            void window_frame(bool text_input) override
+            {
+                std::lock_guard guard(g_lock);
+                g_window_frame = Clock::now();
+                g_text_input = text_input;
+            }
+            bool owns_undo_keys() override { return g_owns_undo.load(); }
         };
     } // namespace
 
@@ -1276,13 +1832,25 @@ namespace uuepbs::overlay
         {
             s.pick = !s.pick;
             set_settings(s);
-            return std::string("pick mode ") + (s.pick ? "on: left button selects, right button deselects, wheel sizes the brush" : "off");
+            return std::string("pick mode ") + (s.pick ? "on: left button selects, right button deselects, wheel sizes the brush; "
+                                                          "Shift + left drag / middle drag / wheel or G / R / S move, rotate, scale the selection"
+                                                        : "off");
         }
         if (a == "unblock")
         {
             s.pick = false; // the overlay lets go of the game's input with its next frame
             set_settings(s);
             return "pick mode off: the game gets its input back";
+        }
+        if (a == "undo" || a == "redo" || a == "clear")
+        {
+            control().sculpt(a == "undo" ? SculptCommand::Undo : a == "redo" ? SculptCommand::Redo : SculptCommand::Clear);
+            return "sculpt: " + a + " (with the overlay's next frame)";
+        }
+        if (a.rfind("save ", 0) == 0 && argument.size() > 5)
+        {
+            control().sculpt(SculptCommand::Save, argument.substr(5));
+            return "sculpt: saving '" + argument.substr(5) + "' as a morph of the costume worn (result in the window)";
         }
         if (a == "points" || a == "wire")
         {
@@ -1318,6 +1886,6 @@ namespace uuepbs::overlay
         }
         const Status st = status();
         return "mesh overlay: " + st.state + (st.report.empty() ? "" : "\n" + st.report) +
-               "\nubs mesh [on|off|read|pick|unblock|points|wire|lod <n>|bone <name>]";
+               "\nubs mesh [on|off|read|pick|unblock|undo|redo|clear|save <name>|points|wire|lod <n>|bone <name>]";
     }
 } // namespace uuepbs::overlay

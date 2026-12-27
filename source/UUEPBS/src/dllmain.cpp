@@ -1305,6 +1305,7 @@ namespace
                 if (m_mesh_overlay)
                 {
                     uuepbs::overlay::start([](const std::string& t) { g_log.line(t); });
+                    uuepbs::overlay::set_morph_store(morph_store());
                     options.mesh_overlay = &uuepbs::overlay::control();
                     g_log.line("mesh overlay prototype: on (Morphs tab); GPU API loaded: " + uuepbs::gpu::loaded_apis());
                 }
@@ -1976,6 +1977,139 @@ namespace
 
         uuepbs::PresetShelf m_shelf;
         uuepbs::CharacterMemory m_characters; // <presets>\_characters
+        // Real-time 3D Model Sculptor: finished morphs are files under <presets>\_library\morphs\<costume key>\ and
+        // entries of the costume in costumes.json (core/costume_presets.hpp, core/morph_file.hpp).
+        uuepbs::overlay::MorphStore morph_store()
+        {
+            namespace fs = std::filesystem;
+            uuepbs::overlay::MorphStore store;
+            const auto costume = [this](std::string& why) -> std::optional<uuepbs::CostumePresets::Costume> {
+                if (!m_costumes.ready())
+                {
+                    why = "No presets folder yet: morphs are kept with the costume (per-costume presets)";
+                    return std::nullopt;
+                }
+                const auto cur = m_costumes.current();
+                if (!cur)
+                {
+                    why = "No costume seen yet (CostumePresets in config.lua; the player's meshes tell it): morphs are kept per costume";
+                }
+                return cur;
+            };
+            const auto presets = [this] { return m_costumes.file().parent_path().parent_path(); }; // <presets>\_library\costumes.json
+            store.save = [this, costume, presets](const std::string& name, const std::string& component, const uuepbs::morph::File& f,
+                                                  std::string& written) -> std::string {
+                std::string why;
+                const auto cur = costume(why);
+                if (!cur)
+                {
+                    return why;
+                }
+                if (name.empty())
+                {
+                    return "Give the morph a name first";
+                }
+                // one file per name; two names that make the same file name get a number
+                std::string stem = uuepbs::morph::file_stem(name);
+                const std::vector<uuepbs::CostumePresets::Morph> have = m_costumes.morphs_of(cur->key);
+                for (int n = 2; n < 100; ++n)
+                {
+                    const std::string rel = "_library/morphs/" + cur->key + "/" + stem + ".ubsmorph";
+                    const bool taken = std::any_of(have.begin(), have.end(), [&](const uuepbs::CostumePresets::Morph& m) {
+                        return m.file == rel && uuepbs::fold_case(m.name) != uuepbs::fold_case(name);
+                    });
+                    if (!taken)
+                    {
+                        break;
+                    }
+                    stem = uuepbs::morph::file_stem(name) + " " + std::to_string(n);
+                }
+                const std::string rel = "_library/morphs/" + cur->key + "/" + stem + ".ubsmorph";
+                const fs::path file = presets() / uuepbs::path_from_utf8(rel);
+                if (!uuepbs::morph::save(file, f, &why))
+                {
+                    return "Could not write " + uuepbs::path_to_utf8(file) + ": " + why;
+                }
+                uuepbs::CostumePresets::Morph m;
+                m.name = name;
+                m.file = rel;
+                m.mesh = f.mesh_path;
+                m.component = component;
+                m.lod = f.lod;
+                m.vertices = f.vertex_count;
+                m.positions_crc = f.positions_crc;
+                m.deltas = static_cast<uint32_t>(f.deltas.size());
+                if (!m_costumes.add_morph(*cur, m))
+                {
+                    return "Wrote the morph file but could not update " + uuepbs::path_to_utf8(m_costumes.file());
+                }
+                written = uuepbs::path_to_utf8(file);
+                g_log.line("sculptor: morph '" + name + "' (" + std::to_string(f.deltas.size()) + " vertices) saved for " + cur->label + ": " + written);
+                return {};
+            };
+            store.list = [this] {
+                std::vector<uuepbs::overlay::MorphInfo> out;
+                const auto cur = m_costumes.ready() ? m_costumes.current() : std::nullopt;
+                if (cur)
+                {
+                    for (const uuepbs::CostumePresets::Morph& m : m_costumes.morphs_of(cur->key))
+                    {
+                        out.push_back({m.name, m.mesh, m.component, m.file, m.deltas, m.lod});
+                    }
+                }
+                return out;
+            };
+            const auto find = [this, costume](const std::string& name, uuepbs::CostumePresets::Morph& out) -> std::string {
+                std::string why;
+                const auto cur = costume(why);
+                if (!cur)
+                {
+                    return why;
+                }
+                for (const uuepbs::CostumePresets::Morph& m : m_costumes.morphs_of(cur->key))
+                {
+                    if (uuepbs::fold_case(m.name) == uuepbs::fold_case(name))
+                    {
+                        out = m;
+                        return {};
+                    }
+                }
+                return "No morph '" + name + "' for " + cur->label;
+            };
+            store.load = [find, presets](const std::string& name, uuepbs::morph::File& f) -> std::string {
+                uuepbs::CostumePresets::Morph m;
+                std::string why = find(name, m);
+                if (!why.empty())
+                {
+                    return why;
+                }
+                const fs::path file = presets() / uuepbs::path_from_utf8(m.file);
+                if (!uuepbs::morph::load(file, f, &why))
+                {
+                    return "Could not read " + uuepbs::path_to_utf8(file) + ": " + why;
+                }
+                return {};
+            };
+            store.remove = [this, find, presets](const std::string& name) -> std::string {
+                uuepbs::CostumePresets::Morph m;
+                const std::string why = find(name, m);
+                if (!why.empty())
+                {
+                    return why;
+                }
+                const auto cur = m_costumes.current();
+                if (!cur || !m_costumes.remove_morph(cur->key, m.name))
+                {
+                    return "Could not update " + uuepbs::path_to_utf8(m_costumes.file());
+                }
+                std::error_code ec;
+                fs::remove(presets() / uuepbs::path_from_utf8(m.file), ec);
+                g_log.line("sculptor: morph '" + m.name + "' deleted");
+                return {};
+            };
+            return store;
+        }
+
         uuepbs::CostumePresets m_costumes;    // <presets>\_library\costumes.json (window and bridge threads; locks itself)
         Clock::time_point m_char_list_check{};
         std::string m_shelf_source;

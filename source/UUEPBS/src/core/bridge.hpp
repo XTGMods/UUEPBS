@@ -130,6 +130,7 @@ namespace uuepbs::bridge
         uintptr_t component{}, mesh{}, camera{};
         double location[3]{}, rotation[3]{}, scale[3]{1.0, 1.0, 1.0};
         double camera_location[3]{}, camera_rotation[3]{}, fov{};
+        std::string mesh_path; // the mesh asset ("/Game/.../SK_Jacket.SK_Jacket"), empty from older scripts
     };
 
     struct LuaState

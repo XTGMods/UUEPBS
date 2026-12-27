@@ -254,7 +254,8 @@ namespace uuepbs::ui
         static std::string portrait_stem(const std::string& key, const std::string& identity, const std::string& label, const std::string& engine);
         // Looks tab (looks_view.cpp): skin and hair recoloured through the outfit's own materials.
         void draw_looks();
-        void draw_morphs(); // Morphs tab (morphs_view.cpp)
+        void draw_morphs(); // Real-time 3D Model Sculptor tab (morphs_view.cpp)
+        void draw_sculpt(const overlay::Status& st);
         void draw_looks_rail(float width);
         void draw_looks_category(const char* category);
         void draw_detailed();
@@ -381,6 +382,12 @@ namespace uuepbs::ui
         overlay::Control* m_mesh_overlay{};
         char m_mesh_bone_filter[64]{};
         float m_mesh_threshold{0.5f};
+        bool m_sculptor_tab{}, m_sculptor_tab_was{}; // the Real-time 3D Model Sculptor tab is shown (this frame, last frame)
+        char m_morph_name[64]{};
+        std::string m_morph_delete; // a Delete pressed once, waiting for the second press
+        double m_morph_delete_time{};
+        uint64_t m_sculpt_said{};
+        bool m_nav_paused{}; // keyboard navigation off while the sculpt has the keys
         std::vector<CostumePresets::Link> m_costume_links{};
         Clock::time_point m_costume_time{};
 

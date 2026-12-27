@@ -1,8 +1,9 @@
-// UUEPBS - Morphs tab (prototype): the mesh overlay's controls and vertex picking
+// UUEPBS - Real-time 3D Model Sculptor tab: the mesh overlay's controls, vertex picking and sculpting
 //
 // The tab only talks to overlay::Control (core/mesh_view.hpp); the overlay itself is a separate window
-// over the game (win/mesh_overlay.hpp). This is the first step towards the runtime morph creator: pick a
-// region of the mesh by bone weight or with the brush, see what it is weighted to, export it.
+// over the game (win/mesh_overlay.hpp). Pick a region of the mesh by bone weight or with the brush, see what
+// it is weighted to, export it (.txt), move / rotate / scale it, and save the result as a morph of the
+// costume (.ubsmorph + its entry in the per-costume JSON).
 #include "../core/mesh_view.hpp"
 #include "panel_view.hpp"
 #include "skin.hpp"
@@ -38,8 +39,139 @@ namespace uuepbs::ui
         }
     } // namespace
 
+    void PanelView::draw_sculpt(const overlay::Status& st)
+    {
+        Skin& sk = skin();
+        overlay::Control& ov = *m_mesh_overlay;
+        ImGui::Spacing();
+        section_bar("Sculpt the selection");
+        wrapped(muted(), "In Pick mode, with the mouse over the game: Shift + left drag moves the selection, Shift + middle drag rotates it, "
+                         "Shift + wheel scales it. Or as in Blender: G moves, R rotates, S scales, then X / Y / Z holds it to a world axis, "
+                         "a click or Enter keeps it, a right click or Esc cancels. Ctrl+Z / Ctrl+Y undo and redo (10 steps), only while this "
+                         "window is open. The sculpt shows in the overlay; the game's own mesh is not changed yet.");
+        if (!st.tool.empty())
+        {
+            wrapped(good(), st.tool);
+        }
+        char line[160];
+        std::snprintf(line, sizeof(line), "%zu vertices sculpted; %zu undo, %zu redo steps", st.sculpted, st.undo_steps, st.redo_steps);
+        ImGui::TextColored(muted(), "%s", line);
+        ImGui::BeginDisabled(st.undo_steps == 0);
+        if (sk.button("Undo##sculpt"))
+        {
+            ov.sculpt(overlay::SculptCommand::Undo);
+        }
+        ImGui::EndDisabled();
+        tooltip("Ctrl+Z (on this tab, or picking with the mouse over the game)");
+        ImGui::SameLine();
+        ImGui::BeginDisabled(st.redo_steps == 0);
+        if (sk.button("Redo##sculpt"))
+        {
+            ov.sculpt(overlay::SculptCommand::Redo);
+        }
+        ImGui::EndDisabled();
+        tooltip("Ctrl+Y or Ctrl+Shift+Z");
+        ImGui::SameLine();
+        ImGui::BeginDisabled(st.sculpted == 0);
+        if (sk.button("Reset sculpt"))
+        {
+            ov.sculpt(overlay::SculptCommand::Clear);
+        }
+        ImGui::EndDisabled();
+        tooltip("Puts the whole mesh back as it was read (one undo step).");
+        if (st.sculpt_revision != m_sculpt_said && !st.sculpt_message.empty())
+        {
+            m_sculpt_said = st.sculpt_revision;
+            set_message(st.sculpt_message);
+        }
+        if (!st.sculpt_message.empty())
+        {
+            wrapped(muted(), st.sculpt_message);
+        }
+
+        ImGui::Spacing();
+        section_bar("Morphs of this costume");
+        ImGui::SetNextItemWidth(px(260.0f));
+        ImGui::InputTextWithHint("##morph_name", "Morph name", m_morph_name, sizeof(m_morph_name));
+        ImGui::SameLine();
+        std::string name = m_morph_name;
+        while (!name.empty() && (name.back() == ' ' || name.front() == ' '))
+        {
+            name = name.back() == ' ' ? name.substr(0, name.size() - 1) : name.substr(1);
+        }
+        ImGui::BeginDisabled(st.sculpted == 0 || name.empty());
+        if (sk.button("Save as morph"))
+        {
+            ov.sculpt(overlay::SculptCommand::Save, name);
+        }
+        ImGui::EndDisabled();
+        tooltip("Writes the sculpt as a .ubsmorph file (only the vertices that moved) under _library\\morphs\\<costume> in the presets\n"
+                "folder, and lists it with the costume worn in _library\\costumes.json. The same name again replaces it.");
+        const std::vector<overlay::MorphInfo> list = ov.morphs();
+        if (list.empty())
+        {
+            ImGui::TextColored(muted(), "No morphs saved for the costume worn now.");
+            return;
+        }
+        if (ImGui::BeginTable("##sculpt_morphs", 4, ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingStretchProp))
+        {
+            ImGui::TableSetupColumn("Morph");
+            ImGui::TableSetupColumn("Mesh");
+            ImGui::TableSetupColumn("Vertices");
+            ImGui::TableSetupColumn("##actions", ImGuiTableColumnFlags_WidthFixed);
+            ImGui::TableHeadersRow();
+            const double now = ImGui::GetTime();
+            for (const overlay::MorphInfo& m : list)
+            {
+                ImGui::PushID(m.name.c_str());
+                const bool other = !m.mesh.empty() && !st.mesh_path.empty() && fold(m.mesh) != fold(st.mesh_path);
+                ImGui::TableNextRow();
+                ImGui::TableSetColumnIndex(0);
+                ImGui::AlignTextToFramePadding();
+                ImGui::TextUnformatted(m.name.c_str());
+                ImGui::TableSetColumnIndex(1);
+                ImGui::AlignTextToFramePadding();
+                ImGui::TextColored(other ? muted() : ImGui::GetStyle().Colors[ImGuiCol_Text], "%s", m.component.empty() ? m.mesh.c_str() : m.component.c_str());
+                const std::string about = (m.mesh.empty() ? std::string("(mesh path not known)") : m.mesh) + ", LOD " + std::to_string(m.lod) +
+                                          (other ? "\nAnother mesh: pick it in Mesh above to load this." : "");
+                tooltip(about.c_str());
+                ImGui::TableSetColumnIndex(2);
+                ImGui::AlignTextToFramePadding();
+                ImGui::Text("%u", m.deltas);
+                ImGui::TableSetColumnIndex(3);
+                ImGui::BeginDisabled(other || st.vertices == 0);
+                if (sk.button("Load"))
+                {
+                    ov.sculpt(overlay::SculptCommand::Load, m.name);
+                    std::snprintf(m_morph_name, sizeof(m_morph_name), "%s", m.name.c_str());
+                }
+                ImGui::EndDisabled();
+                tooltip("Puts the morph on the mesh as read, in place of the sculpt (one undo step).");
+                ImGui::SameLine();
+                const bool asked = m_morph_delete == m.name && now - m_morph_delete_time < 3.0;
+                if (sk.button(asked ? "Sure?" : "Delete"))
+                {
+                    if (asked)
+                    {
+                        ov.sculpt(overlay::SculptCommand::Delete, m.name);
+                        m_morph_delete.clear();
+                    }
+                    else
+                    {
+                        m_morph_delete = m.name;
+                        m_morph_delete_time = now;
+                    }
+                }
+                tooltip("Deletes the morph's file and its entry (press twice).");
+                ImGui::PopID();
+            }
+            ImGui::EndTable();
+        }
+    }
+
     void PanelView::draw_morphs()
     {
+        m_sculptor_tab = true;
         Skin& sk = skin();
         overlay::Control& ov = *m_mesh_overlay;
         overlay::Settings s = ov.settings();
@@ -169,7 +301,8 @@ namespace uuepbs::ui
         section_bar("Pick vertices");
         changed |= sk.checkbox("Pick mode", &s.pick);
         tooltip("While on, the overlay takes the mouse over the game: left button adds what is under the brush, right button\n"
-                "removes it, the wheel sizes the brush. Keep this window in front so the game lets go of the mouse.");
+                "removes it, the wheel sizes the brush; with Shift (or G / R / S) they sculpt the selection (below).\n"
+                "Keep this window in front so the game lets go of the mouse.");
         ImGui::SameLine();
         ImGui::SetNextItemWidth(px(220.0f));
         changed |= sk.slider_float("Brush##mesh_overlay", &s.brush, 4.0f, 400.0f, "%.0f px");
@@ -227,6 +360,8 @@ namespace uuepbs::ui
             }
             ImGui::EndTable();
         }
+
+        draw_sculpt(st);
 
         if (!st.report.empty() && ImGui::CollapsingHeader("What was found in the game's memory"))
         {

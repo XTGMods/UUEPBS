@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <cstdlib>
 #include <fstream>
 #include <sstream>
 #include <system_error>
@@ -84,16 +85,53 @@ namespace uuepbs
     {
         std::string out = "{\n  \"format\": \"UUEPBS costume presets\",\n  \"version\": 1,\n  \"costumes\": {";
         bool first = true;
+        std::map<std::string, int> keys; // links and costumes with morphs, in key order
         for (const auto& [key, l] : data.links)
         {
-            if (key.empty() || l.preset.empty())
+            if (!key.empty() && !l.preset.empty())
             {
-                continue;
+                keys[key] = 1;
             }
+        }
+        for (const auto& [key, m] : data.morphs)
+        {
+            if (!key.empty() && !m.list.empty())
+            {
+                keys[key] = 1;
+            }
+        }
+        for (const auto& [key, unused] : keys)
+        {
+            (void)unused;
+            const auto l = data.links.find(key);
+            const auto m = data.morphs.find(key);
+            const bool linked = l != data.links.end() && !l->second.preset.empty();
+            const bool morphed = m != data.morphs.end() && !m->second.list.empty();
+            const std::string path = linked ? l->second.path : m->second.path;
+            const std::string label = linked ? l->second.label : m->second.label;
+            const std::string meshes = linked ? l->second.meshes : m->second.meshes;
             out += first ? "\n" : ",\n";
             first = false;
-            out += "    " + quote(key) + ": { \"path\": " + quote(l.path) + ", \"name\": " + quote(l.label) + ", \"meshes\": " + quote(l.meshes) +
-                   ", \"preset\": " + quote(l.preset) + " }";
+            out += "    " + quote(key) + ": { \"path\": " + quote(path) + ", \"name\": " + quote(label) + ", \"meshes\": " + quote(meshes) +
+                   ", \"preset\": " + quote(linked ? l->second.preset : std::string());
+            if (morphed)
+            {
+                out += ",\n      \"morphs\": [";
+                bool firstMorph = true;
+                for (const Morph& x : m->second.list)
+                {
+                    char crc[16], range[96];
+                    std::snprintf(crc, sizeof(crc), "%08x", x.positions_crc);
+                    std::snprintf(range, sizeof(range), "\"min\": %.6g, \"max\": %.6g", x.min, x.max);
+                    out += firstMorph ? "\n" : ",\n";
+                    firstMorph = false;
+                    out += "        { \"name\": " + quote(x.name) + ", \"file\": " + quote(x.file) + ", \"mesh\": " + quote(x.mesh) +
+                           ", \"component\": " + quote(x.component) + ", \"lod\": " + std::to_string(x.lod) + ", \"vertices\": " + std::to_string(x.vertices) +
+                           ", \"positions_crc\": \"" + crc + "\", \"deltas\": " + std::to_string(x.deltas) + ", " + range + " }";
+                }
+                out += " ]";
+            }
+            out += " }";
         }
         out += first ? "},\n" : "\n  },\n";
         out += std::string("  \"autoload\": ") + (data.autoload ? "true" : "false") + ",\n";
@@ -130,6 +168,41 @@ namespace uuepbs
                 continue;
             }
             Link l{key, text_of(v.find("path")), text_of(v.find("name")), text_of(v.find("meshes")), text_of(v.find("preset"))};
+            if (const JsonValue* morphs = v.find("morphs"); morphs && morphs->kind == JsonValue::Kind::Array)
+            {
+                MorphSet set{l.path, l.label, l.meshes, {}};
+                for (const JsonValue& m : morphs->items)
+                {
+                    if (m.kind != JsonValue::Kind::Object)
+                    {
+                        continue;
+                    }
+                    const auto number = [&](const char* name, double fallback) {
+                        const JsonValue* n = m.find(name);
+                        return n && n->kind == JsonValue::Kind::Number ? n->number : fallback;
+                    };
+                    Morph x;
+                    x.name = text_of(m.find("name"));
+                    x.file = text_of(m.find("file"));
+                    if (x.name.empty() || x.file.empty())
+                    {
+                        continue;
+                    }
+                    x.mesh = text_of(m.find("mesh"));
+                    x.component = text_of(m.find("component"));
+                    x.lod = static_cast<int>(number("lod", 0));
+                    x.vertices = static_cast<uint32_t>(number("vertices", 0));
+                    x.positions_crc = static_cast<uint32_t>(std::strtoul(text_of(m.find("positions_crc")).c_str(), nullptr, 16));
+                    x.deltas = static_cast<uint32_t>(number("deltas", 0));
+                    x.min = number("min", 0.0);
+                    x.max = number("max", 1.0);
+                    set.list.push_back(std::move(x));
+                }
+                if (!set.list.empty())
+                {
+                    out.morphs[key] = std::move(set);
+                }
+            }
             if (!l.preset.empty())
             {
                 out.links[key] = std::move(l);
@@ -425,6 +498,60 @@ namespace uuepbs
         }
         reload_locked();
         m_data.autoload = on;
+        return write_locked();
+    }
+
+    bool CostumePresets::add_morph(const Costume& c, const Morph& m)
+    {
+        std::lock_guard guard(m_lock);
+        if (c.key.empty() || m.name.empty() || m.file.empty() || m_file.empty())
+        {
+            return false;
+        }
+        reload_locked();
+        MorphSet& set = m_data.morphs[c.key];
+        set.path = c.path;
+        set.label = c.label;
+        set.meshes = c.meshes;
+        const auto same = std::find_if(set.list.begin(), set.list.end(), [&](const Morph& x) { return fold_case(x.name) == fold_case(m.name); });
+        if (same != set.list.end())
+        {
+            *same = m;
+        }
+        else
+        {
+            set.list.push_back(m);
+        }
+        return write_locked();
+    }
+
+    std::vector<CostumePresets::Morph> CostumePresets::morphs_of(const std::string& key) const
+    {
+        std::lock_guard guard(m_lock);
+        const auto it = m_data.morphs.find(key);
+        return it == m_data.morphs.end() ? std::vector<Morph>{} : it->second.list;
+    }
+
+    bool CostumePresets::remove_morph(const std::string& key, const std::string& name)
+    {
+        std::lock_guard guard(m_lock);
+        reload_locked();
+        const auto it = m_data.morphs.find(key);
+        if (it == m_data.morphs.end())
+        {
+            return false;
+        }
+        auto& list = it->second.list;
+        const auto before = list.size();
+        list.erase(std::remove_if(list.begin(), list.end(), [&](const Morph& x) { return fold_case(x.name) == fold_case(name); }), list.end());
+        if (list.size() == before)
+        {
+            return false;
+        }
+        if (list.empty())
+        {
+            m_data.morphs.erase(it);
+        }
         return write_locked();
     }
 

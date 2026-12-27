@@ -551,6 +551,11 @@ int main(int argc, char** argv)
             st.bones = {"root", "pelvis", "spine_01", "thigh_l", "calf_l", "thigh_r", "calf_r", "butt_l"};
             st.selected = 1312;
             st.selection = {{3, 902.4, 1201}, {7, 288.1, 640}, {1, 121.5, 410}};
+            st.mesh_path = "/Game/Roku/SK_Roku_Body.SK_Roku_Body";
+            st.tool = "Move along X: click or Enter keeps it, right click or Esc cancels (X / Y / Z hold it to an axis)";
+            st.sculpted = 1011;
+            st.undo_steps = 3;
+            st.sculpt_message = "Saved 'Jacket bulge' (1011 vertices)";
             st.report = "render data at mesh+0x2F0 -> +0x0: 4 LOD(s)\nRefBasesInvMatrix at mesh+0x3A0 (float)\nLOD 0 at 0x2B4C1D00000\n"
                         "  positions: LOD+0x90 (GPU)\n  skin weights: LOD+0x210, 385704 bytes\n  indices: LOD+0x20->+0x18, 32 bit";
             return st;
@@ -563,6 +568,14 @@ int main(int argc, char** argv)
         void invert_selection() override {}
         void select_weighted(int, float) override {}
         std::string export_selection() override { return {}; }
+        void sculpt(overlay::SculptCommand, const std::string&) override {}
+        std::vector<overlay::MorphInfo> morphs() override
+        {
+            return {{"Jacket bulge", "/Game/Roku/SK_Roku_Body.SK_Roku_Body", "Roku v3 / CharacterMesh0", "_library/morphs/k/Jacket bulge.ubsmorph", 1011, 0},
+                    {"Sleeves", "/Game/Roku/SK_Roku_Jacket.SK_Roku_Jacket", "Roku v3 / Jacket", "_library/morphs/k/Sleeves.ubsmorph", 2210, 0}};
+        }
+        void window_frame(bool) override {}
+        bool owns_undo_keys() override { return false; }
     } mesh_overlay;
 
     FakeHost host;

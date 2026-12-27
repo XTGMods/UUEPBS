@@ -1,4 +1,4 @@
-// UUEPBS - what the window's Morphs tab sees of the mesh overlay prototype (portable)
+// UUEPBS - what the window's Real-time 3D Model Sculptor tab sees of the mesh overlay (portable)
 //
 // The overlay itself is Windows code (win/mesh_overlay.hpp); the tab (ui/morphs_view.cpp) only talks to
 // this interface, so the window still builds and previews on any OS (tests/ui_preview.cpp).
@@ -38,7 +38,8 @@ namespace uuepbs::overlay
         bool depth_test{true};  // hide vertices behind the body (needs the index buffer)
         int weight_bone{-1};    // heat map of this bone's weights (-1: plain)
         float brush{30.0f};     // pick brush radius, pixels
-        bool pick{false};       // the overlay takes the mouse: left button selects, right button deselects, wheel = brush size
+        bool pick{false};       // the overlay takes the mouse: left button selects, right button deselects, wheel = brush size;
+                                // with Shift (or G / R / S) the selection is moved, rotated, scaled (mesh_sculpt.hpp)
         bool block_input{true}; // while picking, the game's message pump gets no keyboard / mouse / pad input (win/input_block)
         int lod{-1};            // -1: the first resident LOD
         int fps{30};
@@ -61,6 +62,34 @@ namespace uuepbs::overlay
         double frame_ms{};
         std::vector<std::string> bones;
         std::vector<mesh::BoneShare> selection; // what the selection is weighted to
+        // the sculpt (Real-time 3D Model Sculptor)
+        std::string mesh_path;  // the mesh asset, from the script
+        std::string tool;       // the transform going on ("Move along X", ...), empty when none
+        size_t sculpted{};      // vertices away from the mesh as read
+        size_t undo_steps{}, redo_steps{};
+        std::string sculpt_message; // the last save / load / undo result
+        uint64_t sculpt_revision{}; // grows with every sculpt_message
+    };
+
+    // A finished morph of the current costume (its entry in the per-costume JSON, costume_presets.hpp).
+    struct MorphInfo
+    {
+        std::string name;
+        std::string mesh;      // mesh asset path
+        std::string component; // the mesh as the window named it
+        std::string file;      // relative to the presets folder
+        uint32_t deltas{};
+        int lod{};
+    };
+
+    enum class SculptCommand
+    {
+        Undo,
+        Redo,
+        Clear,     // the whole mesh back as read (one undo step)
+        Save,      // the sculpt as a morph named `name` of the current costume
+        Load,      // the morph `name` onto the mesh as read (one undo step)
+        Delete,    // the morph `name` and its file
     };
 
     class Control
@@ -77,5 +106,14 @@ namespace uuepbs::overlay
         virtual void invert_selection() = 0;
         virtual void select_weighted(int bone, float threshold) = 0;
         virtual std::string export_selection() = 0; // file written, "" on failure
+        // Carried out on the overlay's own thread with its next frame; the result shows in Status::sculpt_message.
+        virtual void sculpt(SculptCommand command, const std::string& name = {}) = 0;
+        virtual std::vector<MorphInfo> morphs() = 0; // of the costume worn now
+        // Called by the window every frame it is drawn: the overlay's keys (G R S X Y Z, Enter, Esc, Ctrl+Z,
+        // Ctrl+Y) work only while it is (and not while one of its text fields has the keyboard).
+        virtual void window_frame(bool text_input) = 0;
+        // Whether Ctrl+Z / Ctrl+Y belong to the sculpt right now (picking with the mouse over the game), so the
+        // window leaves its own undo alone.
+        virtual bool owns_undo_keys() = 0;
     };
 } // namespace uuepbs::overlay

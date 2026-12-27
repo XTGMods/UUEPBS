@@ -1783,6 +1783,24 @@ if mode == "gon" then
     check(p5 ~= p0 and meshes5:find("SK_Shawl", 1, true) and not meshes5:find("SK_Scarf", 1, true),
         "a destroyed costume component (valid until garbage collection) counts as gone:\n" .. s)
     check(not meshes5:find("SK_Base_Pants", 1, true), "hidden meshes are not part of the costume: " .. meshes5)
+    -- Wuchang usually takes an outfit off by hiding its components (0 bones) first, destroying them later, so
+    -- their name and mesh stay the same; the new outfit's component can come a moment after that
+    shawlComp.IsVisible = function() shawlComp._vis = shawlComp._vis + 1; return false end
+    local vis6 = body._vis
+    for _ = 1, 16 do
+        loop()
+        if body._vis > vis6 then break end
+    end
+    check(body._vis > vis6, "a costume mesh hidden by the game is noticed")
+    local capeMesh = obj("SkeletalMesh /Game/ROKUv3/Clothes/SK_Cape.SK_Cape", { Skeleton = otherSkeleton })
+    local capeComp = comp("NODE_AddSkeletalMeshComponent-13_9", actor, capeMesh, { "root", "cape_01" }, { -1, 0 }, true)
+    allComps[#allComps + 1] = capeComp
+    for _ = 1, 16 do loop() end
+    s = run_peer(7, 4, "auto", 5, "dll1", 0, "-", "-", "-")
+    local _, _, _, meshes6 = costume_of(s)
+    check(meshes6:find("SK_Cape", 1, true) and not meshes6:find("SK_Shawl", 1, true),
+        "the new outfit's component, arriving a moment after the old one was hidden, is picked up:\n" .. s)
+    capeComp._valid = false
     shawlComp._valid = false
     baseComp._valid = false
     scarf._valid = false

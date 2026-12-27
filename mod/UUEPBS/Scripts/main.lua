@@ -2258,7 +2258,7 @@ do
             late.costumeWatch = {}
             for _, c in ipairs(late.costume.watch) do
                 if not sculpted[c] then
-                    late.costumeWatch[#late.costumeWatch + 1] = { comp = c, full = full_name(c), mesh = mesh_prop(c) }
+                    late.costumeWatch[#late.costumeWatch + 1] = { comp = c, full = full_name(c), mesh = mesh_prop(c), state = late.costume_state(c) }
                 end
             end
         end
@@ -2307,6 +2307,23 @@ do
     -- per-costume presets: a costume mesh went away or got another asset (an outfit change). Run by
     -- watch_characters (which watches the sculpted meshes itself), and on its own (CostumeCheckIntervalMs, with
     -- the sculpted meshes: `withRigs`) when that is sooner than WatchIntervalMs.
+    -- What a costume mesh looks like from outside: shown, bone count, what it is attached to. Wuchang takes an
+    -- outfit off by hiding its components (0 bones) and detaching them, and puts the new one on new components;
+    -- the old ones are only destroyed later, so their name and mesh asset do not change.
+    late.costume_state = function(c)
+        local shown, bones, parent
+        pcall(function()
+            shown = c:IsVisible()
+        end)
+        pcall(function()
+            bones = c:GetNumBones()
+        end)
+        pcall(function()
+            parent = address_num(c:GetAttachParent())
+        end)
+        return tostring(shown) .. "|" .. tostring(bones) .. "|" .. tostring(parent)
+    end
+
     late.costume_changed = function(withRigs)
         local ch = chars[PLAYER_KEY]
         if not ch then
@@ -2314,12 +2331,19 @@ do
         end
         if late.costumeWatch then
             for _, w in ipairs(late.costumeWatch) do
-                if not still(w.comp, w.full) or mesh_prop(w.comp) ~= w.mesh then
+                if not still(w.comp, w.full) or mesh_prop(w.comp) ~= w.mesh or late.costume_state(w.comp) ~= w.state then
                     late.costumeWatch = nil
                     queue_key(PLAYER_KEY)
+                    -- once more a second later: the new outfit's components may still be on their way
+                    late.costumeAgainAt = os.clock() * 1000.0 + 1000.0
                     return true
                 end
             end
+        end
+        if late.costumeAgainAt and os.clock() * 1000.0 >= late.costumeAgainAt then
+            late.costumeAgainAt = nil
+            queue_key(PLAYER_KEY)
+            return true
         end
         for _, r in ipairs(withRigs and ch.rigs or {}) do
             if not still(r.comp, r.full) or r.meshAddr ~= mesh_prop(r.comp) then

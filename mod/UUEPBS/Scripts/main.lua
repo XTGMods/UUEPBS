@@ -2223,6 +2223,9 @@ do
                 due[i] = now + d
             end
             settles[e.key] = { due = due, step = 0 }
+            if e.key == PLAYER_KEY then
+                late.player_since = now -- per-costume presets: CostumeLoadHoldMs counts from here
+            end
         end
         if e.key == PLAYER_KEY and switch_on() then
             note_switch(e, built)
@@ -2275,9 +2278,39 @@ do
     end
 
     -- per-costume presets: the player is still being finished by the game (settle checks, up to 30 s after it
-    -- appears: Stellar Blade shows the default suit for ~20 s while a save loads), so no costume is reported yet
+    -- appears: Stellar Blade shows the default suit for ~20 s while a save loads), so no costume is reported yet.
+    -- CostumeLoadHoldMs caps that wait (0 = no wait).
     late.player_settling = function()
-        return settles[PLAYER_KEY] ~= nil
+        if settles[PLAYER_KEY] == nil then
+            return false
+        end
+        return os.clock() * 1000.0 - (late.player_since or 0) < late.costumeHoldMs
+    end
+
+    -- per-costume presets: a costume mesh went away or got another asset (an outfit change). Run by
+    -- watch_characters (which watches the sculpted meshes itself), and on its own (CostumeCheckIntervalMs, with
+    -- the sculpted meshes: `withRigs`) when that is sooner than WatchIntervalMs.
+    late.costume_changed = function(withRigs)
+        local ch = chars[PLAYER_KEY]
+        if not ch then
+            return false
+        end
+        if late.costumeWatch then
+            for _, w in ipairs(late.costumeWatch) do
+                if not still(w.comp, w.full) or mesh_prop(w.comp) ~= w.mesh then
+                    late.costumeWatch = nil
+                    queue_key(PLAYER_KEY)
+                    return true
+                end
+            end
+        end
+        for _, r in ipairs(withRigs and ch.rigs or {}) do
+            if not still(r.comp, r.full) or r.meshAddr ~= mesh_prop(r.comp) then
+                queue_key(PLAYER_KEY)
+                return true
+            end
+        end
+        return false
     end
 
     -- Collects the next waiting character (with the world search on: every waiting one, in one pass).
@@ -2571,13 +2604,7 @@ do
         end
         -- per-costume presets: a costume mesh went away or got another asset (an outfit change)
         if late.costumeWatch and chars[PLAYER_KEY] then
-            for _, w in ipairs(late.costumeWatch) do
-                if not still(w.comp, w.full) or mesh_prop(w.comp) ~= w.mesh then
-                    late.costumeWatch = nil
-                    queue_key(PLAYER_KEY)
-                    break
-                end
-            end
+            late.costume_changed()
         end
         -- A kept NPC walked into or out of range.
         if RANGE > 0 and next(keptInRange) ~= nil then
@@ -3331,7 +3358,10 @@ if Config.CostumePresets ~= false then
     local okP, mod = pcall(require, "uuepbs_costumes")
     if okP and type(mod) == "table" then
         local okN, Names = pcall(require, "uuepbs_names")
+        late.costumeHoldMs = math.max(0, tonumber(Config.CostumeLoadHoldMs) or 30000)
+        late.costumeCheckMs = math.max(0, tonumber(Config.CostumeCheckIntervalMs) or 0)
         late.costume = mod.new({
+            settleMs = math.max(0, tonumber(Config.CostumeSteadyMs) or mod.SETTLE_MS),
             ignore = type(Profile.CostumeIgnore) == "table" and Profile.CostumeIgnore or nil,
             only = type(Profile.CostumeMeshes) == "table" and Profile.CostumeMeshes or nil,
             helpers = {
@@ -3554,6 +3584,9 @@ local function tick()
             if watch_characters() then
                 schedule_scan(300)
             end
+        elseif late.costume and late.costumeCheckMs > 0 and late.costumeCheckMs < WATCH_MS and t >= (late.costumeDue or 0) then
+            late.costumeDue = t + math.max(POLL_MS, late.costumeCheckMs)
+            late.costume_changed(true)
         end
         settle_due(t)
         -- One character per tick (the one being edited first), so a crowd arriving at once is

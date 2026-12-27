@@ -42,6 +42,17 @@ return {
     -- ticked in the Presets tab (then the sliders stay through every costume change). Untick "Auto-load linked
     -- presets" there to keep the links but load them only by hand.
     CostumePresets = true,
+    -- How long it takes (milliseconds):
+    -- CostumeCheckIntervalMs: how often the player's costume meshes are checked for an outfit change.
+    --   0 = with the character watch (WatchIntervalMs). Lower = a costume change is noticed sooner.
+    -- CostumeSteadyMs: how long a costume must stay unchanged before it counts, and its preset loads (or the
+    --   sliders reset). Higher = flickers while the game swaps meshes in (equip animations) are passed over.
+    -- CostumeLoadHoldMs: after the player appears (game start, save load, level change), the longest wait
+    --   before the first costume counts, while the game still finishes the character. 0 = no wait.
+    --   Stellar Blade shows its default suit for ~20-25 s while a save loads, so keep it above that there.
+    CostumeCheckIntervalMs = 0,
+    CostumeSteadyMs = 1500,
+    CostumeLoadHoldMs = 30000,
 
     -- How the slider window is drawn:
     --   "cpu"  (default) software rendering + plain Windows drawing. Uses no Direct3D/DXGI at all,

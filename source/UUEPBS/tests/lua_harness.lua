@@ -385,6 +385,13 @@ cfg.FriendlyNames = mode == "names"
 if mode == "gon" then cfg.MaxTrackedMeshes = 8 end
 -- legacy: a config.lua from before 2.7, without the CharacterSwitchWatcher line (watcher stays off)
 if mode == "legacy" then cfg.CharacterSwitchWatcher = nil end
+-- UUEPBS_COSTUME_TIMES=1: the per-costume timings turned down (a 5 s hold while the player loads in, no steady
+-- wait, the costume meshes checked every poll)
+local costumeTimes = os.getenv("UUEPBS_COSTUME_TIMES") ~= nil
+if costumeTimes then
+    check(cfg.CostumeLoadHoldMs == 30000 and cfg.CostumeSteadyMs == 1500 and cfg.CostumeCheckIntervalMs == 0, "config.lua ships the costume timings")
+    cfg.CostumeLoadHoldMs, cfg.CostumeSteadyMs, cfg.CostumeCheckIntervalMs = 5000, 0, 400
+end
 package.loaded["config"] = cfg
 dofile(scripts .. "/main.lua")
 local json = dofile(scripts .. "/uuepbs_json.lua")
@@ -698,7 +705,11 @@ local k2First = drvActor._k2
 -- per-costume presets: no costume is reported while the game may still be finishing the player (settle checks,
 -- up to 30 s: Stellar Blade shows the default suit for a while as a save loads), then it is
 for _ = 1, 30 do loop() end -- 12 s
-check(not (read(work .. "/native/bridge_in.txt") or ""):find("\ncostume\t"), "no costume reported while the player settles")
+if costumeTimes then
+    check(mode ~= "gon" or (read(work .. "/native/bridge_in.txt") or ""):find("\ncostume\t"), "CostumeLoadHoldMs = 5000: reported while the player still settles")
+else
+    check(not (read(work .. "/native/bridge_in.txt") or ""):find("\ncostume\t"), "no costume reported while the player settles")
+end
 settle()
 check(mode ~= "gon" or (read(work .. "/native/bridge_in.txt") or ""):find("\ncostume\t%x+\t%x+\t"), "costume reported once the player settled")
 joined = table.concat(printed, "")
@@ -1711,8 +1722,14 @@ if mode == "gon" then
         local _, k = costume_of(run_peer(7, 4, "auto", 5, "dll1", 0, "-", "-", "-"))
         if not reportedAt and k ~= k0 then reportedAt = i end
     end
-    check(collectedAt and reportedAt and reportedAt - collectedAt >= 3, "reported after it settled: collected at tick " .. tostring(collectedAt)
-        .. ", reported at " .. tostring(reportedAt))
+    if costumeTimes then
+        -- CostumeCheckIntervalMs 400: noticed on the next poll, not the 3 s watch; CostumeSteadyMs 0: reported at once
+        check(collectedAt and collectedAt <= 2 and reportedAt and reportedAt - collectedAt <= 1, "costume timings: collected at tick "
+            .. tostring(collectedAt) .. ", reported at " .. tostring(reportedAt))
+    else
+        check(collectedAt and reportedAt and reportedAt - collectedAt >= 3, "reported after it settled: collected at tick " .. tostring(collectedAt)
+            .. ", reported at " .. tostring(reportedAt))
+    end
     s = run_peer(7, 4, "auto", 5, "dll1", 0, "-", "-", "-")
     local p1, k1 = costume_of(s)
     check(p1 == p0 and k1 and k1 ~= k0, "replacer: same path key, new fingerprint key:\n" .. s)

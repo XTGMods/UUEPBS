@@ -112,6 +112,15 @@ namespace uuepbs::mesh
     // Component-space reference pose from the parent-relative one (bridge "ref" line).
     std::vector<Mat> reference_component_space(const std::vector<Xform>& local, const std::vector<int32_t>& parents);
 
+    // A mesh with no pose of its own (a costume piece that follows the main mesh, UE's leader pose): its bones
+    // take the leader's bone of the same name (any case). map[i] = leader bone index, or -1.
+    std::vector<int32_t> map_bones(const std::vector<std::string>& follower, const std::vector<std::string>& leader);
+    // Its pose from the leader's: a mapped bone copies the leader's bone, an unmapped one keeps its bind offset
+    // to its parent (from bind_inverse, the mesh's own RefBasesInvMatrix; without it, the parent's pose). Parents come before children
+    // (UE's order). Returns the number of mapped bones; out is resized to the follower's bone count.
+    size_t follow_pose(const std::vector<int32_t>& map, const std::vector<int32_t>& parents, const std::vector<Mat>& bind_inverse,
+                       const std::vector<Mat>& leader_pose, std::vector<Mat>& out);
+
     // out[v] = sum of weight * (rest[v] * bind_inverse[bone] * pose[bone]) * to_world
     void skin(const Lod& lod, const std::vector<Mat>& bind_inverse, const std::vector<Mat>& pose, const Mat& to_world, std::vector<float>& out);
 

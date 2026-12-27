@@ -595,7 +595,7 @@ namespace uuepbs::overlay
                 bridge::MeshViewSample sample;
                 uintptr_t rig = 0;
                 bool reload = false;
-                RigChoice choice;
+                RigChoice choice, leader;
                 {
                     std::lock_guard guard(g_lock);
                     s = g_settings;
@@ -605,6 +605,18 @@ namespace uuepbs::overlay
                     if (const RigChoice* r = rig_locked(rig))
                     {
                         choice = *r;
+                        if (r->view_only)
+                        {
+                            // a mesh nothing edits: its pose may come from its character's main mesh (leader pose)
+                            for (const RigChoice& m : g_rigs)
+                            {
+                                if (!m.view_only && m.primary && m.actor == r->actor)
+                                {
+                                    leader = m;
+                                    break;
+                                }
+                            }
+                        }
                     }
                 }
                 fps = s.fps;
@@ -641,7 +653,29 @@ namespace uuepbs::overlay
 
                 // ---- where everything is this frame
                 std::vector<mesh::Mat> pose;
-                if (!read_pose(rig, layout, choice.bones.size(), pose))
+                if (read_pose(rig, layout, choice.bones.size(), pose))
+                {
+                    m_pose_source = "its own";
+                }
+                else if (leader.address && leader.address != rig && read_pose(leader.address, layout, leader.bones.size(), m_leader_pose))
+                {
+                    // no pose of its own (UE leader pose / a follower mesh): the main mesh's bones of the same names
+                    if (m_map_rig != rig || m_map_leader != leader.address || m_map.size() != choice.bones.size())
+                    {
+                        m_map = mesh::map_bones(choice.bones, leader.bones);
+                        m_map_rig = rig;
+                        m_map_leader = leader.address;
+                    }
+                    const size_t mapped = mesh::follow_pose(m_map, choice.parents, m_bind, m_leader_pose, pose);
+                    if (mapped * 4 < pose.size())
+                    {
+                        set_state("this mesh has no pose of its own, and only " + std::to_string(mapped) + " of its " + std::to_string(pose.size()) +
+                                  " bones are in the main mesh");
+                        return false;
+                    }
+                    m_pose_source = "the main mesh, by bone name (" + std::to_string(mapped) + " of " + std::to_string(pose.size()) + " bones)";
+                }
+                else
                 {
                     set_state("the mesh's pose cannot be read (bone count changed?) - Read mesh again");
                     return false;
@@ -825,6 +859,7 @@ namespace uuepbs::overlay
                 g_status.visible = shown;
                 g_status.native_camera = cam;
                 g_status.native_transform = xf;
+                g_status.pose_source = m_pose_source;
                 g_status.frame_ms = g_status.frame_ms * 0.9 + ms * 0.1;
                 if (count != g_status.selected || (count && ++m_share_tick % 15 == 0))
                 {
@@ -991,6 +1026,10 @@ namespace uuepbs::overlay
             bool m_ok{false};
             mesh::Lod m_lod;
             std::vector<mesh::Mat> m_bind;
+            std::vector<mesh::Mat> m_leader_pose;
+            std::vector<int32_t> m_map; // follower bone -> main mesh bone (view-only meshes without a pose)
+            uintptr_t m_map_rig{}, m_map_leader{};
+            std::string m_pose_source;
             std::vector<uint32_t> m_edges;
             std::vector<float> m_world;
             std::vector<mesh::Screen> m_screen;

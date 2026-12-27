@@ -88,6 +88,10 @@ namespace uuepbs::ui
             std::snprintf(line, sizeof(line), "LOD %d of %d, %zu vertices (%zu in view), %zu triangles, from %s; weights: %s; %.1f ms a frame", st.lod,
                           st.lod_count, st.vertices, st.visible, st.triangles, st.source.c_str(), st.weights.c_str(), st.frame_ms);
             wrapped(muted(), line);
+            if (showing && !st.pose_source.empty() && st.pose_source != "its own")
+            {
+                wrapped(muted(), "Pose from " + st.pose_source + ": this piece has no pose of its own.");
+            }
             if (showing && (!st.native_camera || !st.native_transform))
             {
                 wrapped(warn(), std::string("Following the script's reports for the ") + (!st.native_camera ? "camera" : "") +

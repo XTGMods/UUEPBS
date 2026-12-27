@@ -1840,6 +1840,12 @@ do
                 lines[#lines + 1] = "morphs\t" .. r.morphs
             end
         end
+        -- mesh overlay prototype: meshes it may show that nothing edits, after the edited ones
+        for _, v in ipairs(late.viewRigs or {}) do
+            lines[#lines + 1] = "vrig\t" .. v.address .. "\t" .. clean(v.label) .. "\t" .. clean(v.ownerLabel) .. "\t" .. v.actorKey
+            lines[#lines + 1] = "bones\t" .. v.hierarchy.names
+            lines[#lines + 1] = "parents\t" .. v.hierarchy.parents
+        end
         rigsText = table.concat(lines, "\n")
     end
 
@@ -2021,6 +2027,7 @@ do
     local function build_rigs(e, report, out)
         local actor, comps = e.actor, e.comps
         e.hidden = {} -- per-costume presets: hidden and 0-bone meshes are not part of the costume
+        e.views = {} -- mesh overlay prototype: visible meshes nothing edits (costume pieces on their own skeleton)
         local tag = e.kept and " [kept]" or ""
         local primary
         local wanted = (Profile.PrimaryComponent or ""):lower()
@@ -2105,6 +2112,15 @@ do
                 e.attachedFrom[comp] and (" (attached from " .. e.attachedFrom[comp] .. ")") or "", asset, bones,
                 morphCount > 0 and (", " .. morphCount .. " morphs") or "", visible,
                 (compSkeleton or "?"):match("([^/.]+)$") or "?", why, isPrimary and " (primary)" or "")
+            -- Mesh overlay prototype: the overlay can show these too (Wuchang's jacket, hands, pants on their
+            -- own skeleton); they are sent as view-only meshes and nothing edits them.
+            if not use and late.meshview and bones > 0 and visible == "visible" and #e.views < 8 then
+                local okh, h = pcall(read_hierarchy, comp, false)
+                if okh and h then
+                    e.views[#e.views + 1] = { comp = comp, address = address_of(comp), label = late.mesh_label(comp, label), hierarchy = h,
+                        actorKey = e.key, ownerLabel = e.label }
+                end
+            end
         end
         report[#report + 1] = string.format("%s%s: %d mesh(es) driven", e.label, tag, driven)
         return driven
@@ -2115,6 +2131,7 @@ do
     -- whole or is left out (half a character would look broken), farthest first.
     local function assemble()
         rigs = {}
+        late.viewRigs = {}
         local leftOut = {}
         for _, e in ipairs(plan) do
             local ch = chars[e.key]
@@ -2123,6 +2140,9 @@ do
                     leftOut[#leftOut + 1] = e.label
                 else
                     table.move(ch.rigs, 1, #ch.rigs, #rigs + 1, rigs)
+                    if late.meshview and ch.views then
+                        table.move(ch.views, 1, #ch.views, #late.viewRigs + 1, late.viewRigs)
+                    end
                 end
             end
         end
@@ -2225,7 +2245,7 @@ do
         end
         scanCount = scanCount + 1
         local ms = (os.clock() - t0) * 1000.0
-        chars[e.key] = { actor = e.actor, addr = e.addr, full = e.full, label = e.label, rigs = built, how = how, count = #e.comps, ms = ms }
+        chars[e.key] = { actor = e.actor, addr = e.addr, full = e.full, label = e.label, rigs = built, views = e.views, how = how, count = #e.comps, ms = ms }
         -- A character seen for the first time (or a new actor under the same key, e.g. after a reload)
         -- is checked again a few times while the game finishes it.
         local who = tostring(e.addr) .. "|" .. tostring(e.full)
@@ -3520,9 +3540,11 @@ if Config.MeshOverlay == true then
                 return m and address_num(m) or 0
             end,
             find_comp = function(addr)
-                for _, r in ipairs(rigs) do
-                    if r.comp and alive(r.comp) and address_num(r.comp) == addr then
-                        return r.comp
+                for _, list in ipairs({ rigs, late.viewRigs or {} }) do
+                    for _, r in ipairs(list) do
+                        if r.comp and alive(r.comp) and address_num(r.comp) == addr then
+                            return r.comp
+                        end
                     end
                 end
                 return nil

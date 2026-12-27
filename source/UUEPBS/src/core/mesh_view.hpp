@@ -19,6 +19,7 @@ namespace uuepbs::overlay
         std::string label;
         std::string actor; // actor key
         bool primary{};
+        bool view_only{}; // not edited (e.g. a costume piece on its own skeleton): the overlay only shows it
         std::vector<std::string> bones;
         std::vector<int32_t> parents;
         std::vector<Xform> reference; // parent-relative reference pose (may be empty)
@@ -54,6 +55,7 @@ namespace uuepbs::overlay
         int lod{-1}, lod_count{};
         std::string weights;    // skin weight format
         bool native_camera{}, native_transform{};
+        std::string pose_source; // "own", or how it follows the main mesh
         double frame_ms{};
         std::vector<std::string> bones;
         std::vector<mesh::BoneShare> selection; // what the selection is weighted to

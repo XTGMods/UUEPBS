@@ -339,6 +339,41 @@ static void test_matrices()
     CHECK(near(q[0], r[0]) && near(q[1], r[1]) && near(q[2], r[2]));
 }
 
+static void test_follow_pose()
+{
+    // a jacket on its own skeleton follows the body (leader pose): bones by name, any case; "Sleeve" is not in the body
+    const std::vector<std::string> body = {"root", "pelvis", "spine_01", "upperarm_l"};
+    const std::vector<std::string> jacket = {"Root", "spine_01", "UpperArm_L", "Sleeve"};
+    const std::vector<int32_t> map = map_bones(jacket, body);
+    CHECK(map.size() == 4 && map[0] == 0 && map[1] == 2 && map[2] == 3 && map[3] == -1);
+    // jacket reference pose (component space): root at 0, spine at z 100, arm at (20, 0, 140), sleeve 30 further along x
+    const std::vector<Xform> local = {xform(0, 0, 0, 1, 0, 0, 0), xform(0, 0, 0, 1, 0, 0, 100), xform(0, 0, 0, 1, 20, 0, 40), xform(0, 0, 0, 1, 30, 0, 0)};
+    const std::vector<int32_t> parents = {-1, 0, 1, 2};
+    std::vector<Mat> bind;
+    for (const Mat& m : reference_component_space(local, parents))
+    {
+        bind.push_back(inverse(m));
+    }
+    // body pose: the left arm moved up by 10 and turned 90 degrees about z
+    std::vector<Mat> body_pose(4);
+    body_pose[2] = to_matrix(xform(0, 0, 0, 1, 0, 0, 100));
+    body_pose[3] = to_matrix(xform(0, 0, std::sqrt(0.5), std::sqrt(0.5), 20, 0, 150));
+    std::vector<Mat> pose;
+    CHECK(follow_pose(map, parents, bind, body_pose, pose) == 3 && pose.size() == 4);
+    const double o[3] = {0, 0, 0};
+    double q[3];
+    apply(pose[2], o, q);
+    CHECK(near(q[0], 20) && near(q[1], 0) && near(q[2], 150)); // copied from the body's upperarm_l
+    apply(pose[3], o, q);
+    CHECK(near(q[0], 20) && near(q[1], 30) && near(q[2], 150)); // the sleeve keeps its 30 along the arm, which now points along y
+    // no bind matrices: an unmapped bone rides on its parent, mapped ones still follow
+    CHECK(follow_pose(map, parents, {}, body_pose, pose) == 3);
+    apply(pose[3], o, q);
+    CHECK(near(q[0], 20) && near(q[1], 0) && near(q[2], 150));
+    // a leader pose shorter than the map: those bones count as unmapped
+    CHECK(follow_pose(map, parents, bind, std::vector<Mat>(2), pose) == 1);
+}
+
 static void test_skinning()
 {
     // two bones: root at the origin, "arm" at z = 100; a vertex fully on the arm, one half and half
@@ -614,6 +649,7 @@ int main()
     test_decode();
     test_buffers();
     test_matrices();
+    test_follow_pose();
     test_skinning();
     test_projection();
     test_depth_and_brush();

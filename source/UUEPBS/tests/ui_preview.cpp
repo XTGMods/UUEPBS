@@ -554,7 +554,8 @@ int main(int argc, char** argv)
                         "  positions: LOD+0x90 (GPU)\n  skin weights: LOD+0x210, 385704 bytes\n  indices: LOD+0x20->+0x18, 32 bit";
             return st;
         }
-        std::vector<overlay::RigChoice> rigs() override { return {{0x1A2B3C, "Roku v3 / CharacterMesh0", "player", true, {}, {}, {}}}; }
+        std::vector<overlay::RigChoice> rigs() override { return {{0x1A2B3C, "Roku v3 / CharacterMesh0", "player", true, false, {}, {}, {}},
+                                                               {0x1A2C00, "Roku v3 / Jacket (view only)", "player", false, true, {}, {}, {}}}; }
         void choose_rig(uintptr_t) override {}
         void reload() override {}
         void clear_selection() override {}

@@ -81,6 +81,10 @@ Known risks of the readback, for testing:
 - The game's FOV is taken as horizontal (UE's default, "maintain X FOV"). A game that keeps the vertical FOV,
   or letterboxes, will draw the overlay a bit too wide or tall.
 - The LOD read is the first resident one (normally LOD 0), not necessarily the one being drawn.
+- Costume pieces on a skeleton of their own (Wuchang's jacket, hands and pants) are offered as "view only":
+  the overlay shows and picks them, nothing edits them. When such a piece has no pose of its own (UE leader
+  pose), it follows the main mesh by bone name; bones the main mesh lacks keep their bind offset to the
+  parent, so simulated parts (cloth, physics chains) are drawn at rest.
 
 ## What to try (Stellar Blade first)
 

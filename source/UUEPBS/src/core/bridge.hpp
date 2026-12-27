@@ -28,6 +28,9 @@
 //     cmd <tab> <id> <tab> <verb> <tab> <argument>
 //     mview <tab> <component hex> <tab> <mesh asset hex> <tab> <camera manager hex> <tab> <x y z> <tab> <pitch yaw roll>
 //           <tab> <scale x y z> <tab> <camera x y z> <tab> <camera pitch yaw roll> <tab> <fov>
+//     vrig <tab> <address hex> <tab> <label> <tab> <owner> <tab> <actor key>, then bones / parents lines
+//                                                       (mesh overlay prototype: a mesh that is not edited, e.g. a costume
+//                                                        piece on its own skeleton; the overlay can show it, nothing edits it)
 //                                                       (mesh overlay prototype: only while the DLL asks for it)
 //     #end <seq>
 //
@@ -137,6 +140,7 @@ namespace uuepbs::bridge
         Choice target;
         std::vector<Choice> candidates;
         std::vector<RigInfo> rigs;
+        std::vector<RigInfo> views; // "vrig": meshes the mesh overlay may show but nothing edits
         std::vector<Command> commands;
         std::vector<std::string> animated_morphs; // "manim": morphs the game keeps overwriting
         std::vector<std::string> gone;            // kept characters that no longer exist

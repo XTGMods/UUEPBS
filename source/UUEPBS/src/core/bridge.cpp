@@ -145,7 +145,7 @@ namespace uuepbs::bridge
                 state.costume.label = f.size() >= 4 ? std::string(f[3]) : std::string();
                 state.costume.meshes = f.size() >= 5 ? std::string(f[4]) : std::string();
             }
-            else if (kind == "mview" && f.size() >= 11)
+            else if (kind == "mview" && f.size() >= 10)
             {
                 MeshViewSample& m = state.mview;
                 m.component = static_cast<uintptr_t>(to_uint(f[1], 16));
@@ -155,7 +155,7 @@ namespace uuepbs::bridge
                     const std::string t(text);
                     return std::sscanf(t.c_str(), "%lf %lf %lf", &out[0], &out[1], &out[2]) == 3;
                 };
-                const std::string fov(f[10]);
+                const std::string fov(f[9]);
                 m.valid = m.component != 0 && three(f[4], m.location) && three(f[5], m.rotation) && three(f[6], m.scale) &&
                           three(f[7], m.camera_location) && three(f[8], m.camera_rotation) && std::sscanf(fov.c_str(), "%lf", &m.fov) == 1;
             }
@@ -175,6 +175,16 @@ namespace uuepbs::bridge
                 r.owner_engine = f.size() >= 8 ? std::string(f[7]) : std::string();
                 state.rigs.push_back(std::move(r));
                 rig = &state.rigs.back();
+            }
+            else if (kind == "vrig" && f.size() >= 5)
+            {
+                RigInfo r;
+                r.address = static_cast<uintptr_t>(to_uint(f[1], 16));
+                r.label = std::string(f[2]);
+                r.owner = std::string(f[3]);
+                r.actor = !f[4].empty() ? std::string(f[4]) : std::string("player");
+                state.views.push_back(std::move(r));
+                rig = &state.views.back();
             }
             else if (kind == "bones" && rig)
             {
@@ -272,6 +282,8 @@ namespace uuepbs::bridge
                 return std::nullopt;
             }
         }
+        // a broken view-only mesh is dropped on its own: it must not cost the edited meshes their update
+        std::erase_if(state.views, [](const RigInfo& r) { return r.address == 0 || r.names.empty() || r.names.size() != r.parents.size(); });
         return state;
     }
 

@@ -5,7 +5,9 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <cctype>
 #include <tuple>
+#include <unordered_map>
 #include <unordered_set>
 
 namespace uuepbs::mesh
@@ -746,5 +748,65 @@ namespace uuepbs::mesh
         }
         std::sort(shares.begin(), shares.end(), [](const BoneShare& a, const BoneShare& b) { return a.weight > b.weight; });
         return shares;
+    }
+
+    std::vector<int32_t> map_bones(const std::vector<std::string>& follower, const std::vector<std::string>& leader)
+    {
+        const auto lower = [](std::string t) {
+            for (char& c : t)
+            {
+                c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+            }
+            return t;
+        };
+        std::unordered_map<std::string, int32_t> index;
+        for (size_t i = 0; i < leader.size(); ++i)
+        {
+            index.emplace(lower(leader[i]), static_cast<int32_t>(i)); // the first of two same names wins
+        }
+        std::vector<int32_t> map(follower.size(), -1);
+        for (size_t i = 0; i < follower.size(); ++i)
+        {
+            if (const auto it = index.find(lower(follower[i])); it != index.end())
+            {
+                map[i] = it->second;
+            }
+        }
+        return map;
+    }
+
+    size_t follow_pose(const std::vector<int32_t>& map, const std::vector<int32_t>& parents, const std::vector<Mat>& bind_inverse,
+                       const std::vector<Mat>& leader_pose, std::vector<Mat>& out)
+    {
+        const size_t n = map.size();
+        out.assign(n, Mat{});
+        size_t mapped = 0;
+        for (size_t b = 0; b < n; ++b)
+        {
+            const int32_t l = map[b];
+            if (l >= 0 && static_cast<size_t>(l) < leader_pose.size())
+            {
+                out[b] = leader_pose[static_cast<size_t>(l)];
+                ++mapped;
+                continue;
+            }
+            const bool have_bind = bind_inverse.size() == n;
+            const Mat bind = have_bind ? inverse(bind_inverse[b]) : Mat{}; // reference pose, component space
+            const int32_t p = b < parents.size() ? parents[b] : -1;
+            if (p >= 0 && static_cast<size_t>(p) < b && have_bind)
+            {
+                // reference offset to the parent, carried by the parent's posed transform
+                out[b] = mul(mul(bind, bind_inverse[static_cast<size_t>(p)]), out[static_cast<size_t>(p)]);
+            }
+            else if (p >= 0 && static_cast<size_t>(p) < b)
+            {
+                out[b] = out[static_cast<size_t>(p)]; // no bind offset known: ride on the parent
+            }
+            else
+            {
+                out[b] = bind;
+            }
+        }
+        return mapped;
     }
 } // namespace uuepbs::mesh

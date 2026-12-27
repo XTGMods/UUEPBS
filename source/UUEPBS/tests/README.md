@@ -73,6 +73,8 @@ Host-side tests (Linux/macOS/WSL with g++ 13+ or clang 17+). None of them need W
     # scene copies (Scripts/uuepbs_copies.lua): an NPC wearing the character's eyes / hair with a body of its
     # own is not a copy, a match must be confirmed by GetSkinnedAsset (Afterparty laptops and bicycles)
     lua copies_test.lua ../../../mod/UUEPBS/Scripts
+    # mesh overlay prototype (Scripts/uuepbs_meshview.lua): the mview report has the fields the DLL parses
+    lua meshview_test.lua ../../../mod/UUEPBS/Scripts
 
     # names given to characters in the window (_characters/_names.txt) and portrait requests
     g++ -std=c++23 -I$S test_names.cpp $S/core/*.cpp -o test_names && ./test_names

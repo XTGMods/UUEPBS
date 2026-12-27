@@ -393,6 +393,12 @@ if costumeTimes then
     check(cfg.CostumeLoadHoldMs == 30000 and cfg.CostumeSteadyMs == 1500 and cfg.CostumeCheckIntervalMs == 0, "config.lua ships the costume timings")
     cfg.CostumeLoadHoldMs, cfg.CostumeSteadyMs, cfg.CostumeCheckIntervalMs = 5000, 0, 400
 end
+-- UUEPBS_MESHVIEW=1: the mesh overlay prototype on (config.lua ships it off)
+local meshView = os.getenv("UUEPBS_MESHVIEW") ~= nil
+if meshView then
+    check(cfg.MeshOverlay == false, "config.lua ships the mesh overlay off")
+    cfg.MeshOverlay = true
+end
 package.loaded["config"] = cfg
 dofile(scripts .. "/main.lua")
 local json = dofile(scripts .. "/uuepbs_json.lua")
@@ -657,6 +663,15 @@ if mode == "gon" then
     check(s:find("rig %x+ CharacterMesh0 primary=1 owner=BP_Rokuv3_C_0 %(player%) bones=184 parents=184 ref=184 p5=" .. boneParents[6] .. " n5=" .. boneNames[6]:gsub("%p", "%%%0")), "primary rig with reference:\n" .. s)
     check(s:find("rig %x+ C_shirt1 primary=0 owner=BP_Rokuv3_C_0 %(player%) bones=184 parents=184 ref=0"), "clothing on the same skeleton")
     check(not s:find("H_Fringe", 1, true), "hair on another skeleton skipped")
+    -- mesh overlay prototype: that hair is offered to the overlay as a view-only mesh, after the edited ones
+    local bin = read(work .. "/native/bridge_in.txt") or ""
+    if meshView then
+        check(bin:find("\nvrig\t%x+\tH_Fringe\tBP_Rokuv3_C_0 %(player%)\tplayer\nbones\troot\tfringe_01\nparents\t%-1\t0\n"),
+            "view-only mesh for the overlay:\n" .. bin)
+        check(not bin:find("\nvrig\t[^\n]*C_shirt1", 1) and not bin:find("\nvrig\t[^\n]*CharacterMesh0", 1), "edited meshes are not sent twice")
+    else
+        check(not bin:find("\nvrig\t", 1, true), "no view-only meshes while the overlay is off")
+    end
     check(not s:find("BP_Guard_C_3 ", 1, true) or true, "")
 else
     check(s:find("rig %x+ CharacterMesh0 primary=1 owner=BP_Guard_C_3 %(player%) bones=184 parents=184 ref=0"), "generic: player pawn, no reference pose:\n" .. s)
@@ -671,7 +686,7 @@ if mode == "gon" then
     local file = read(work .. "/native/skeleton_cache.txt")
     local _, bodyEntries = file:gsub("skel\t/Game/ROKUv3/SK_Roku_v3%.SK_Roku_v3#184\n", "")
     check(bodyEntries == 1, "a skeleton from the file is not written again")
-    check(file:find("skel\t/Game/ROKUv3/Clothes/SK_Shirt%.SK_Shirt#184\nnames\t" .. boneNames[1]:gsub("%p", "%%%0") .. "\t[^\n]*\nparents\t[^\n]*\nref\t%?\n$"),
+    check(file:find("skel\t/Game/ROKUv3/Clothes/SK_Shirt%.SK_Shirt#184\nnames\t" .. boneNames[1]:gsub("%p", "%%%0") .. "\t[^\n]*\nparents\t[^\n]*\nref\t%?\n" .. (meshView and "skel\t/Game/Hair/SK_Fringe" or "$")),
         "the re-read shirt skeleton is appended (the later entry wins):\n" .. file:sub(-300))
 else
     local file = read(work .. "/native/skeleton_cache.txt") or ""

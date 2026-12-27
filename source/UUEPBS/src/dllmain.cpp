@@ -966,7 +966,12 @@ namespace
                 std::vector<uuepbs::overlay::RigChoice> choices;
                 for (const auto& r : state.rigs)
                 {
-                    choices.push_back({r.address, r.owner.empty() ? r.label : r.owner + " / " + r.label, r.actor, r.primary, r.names, r.parents, r.reference});
+                    choices.push_back({r.address, r.owner.empty() ? r.label : r.owner + " / " + r.label, r.actor, r.primary, false, r.names, r.parents, r.reference});
+                }
+                for (const auto& r : state.views)
+                {
+                    // costume pieces on other skeletons: shown by the overlay, never edited
+                    choices.push_back({r.address, (r.owner.empty() ? r.label : r.owner + " / " + r.label) + " (view only)", r.actor, false, true, r.names, r.parents, {}});
                 }
                 uuepbs::overlay::set_rigs(std::move(choices), state.target.key);
                 uuepbs::overlay::feed(state.mview);

@@ -594,9 +594,24 @@ namespace uuepbs::mesh
         m_w = std::max(1, static_cast<int>(width * m_scale));
         m_h = std::max(1, static_cast<int>(height * m_scale));
         m_depth.assign(static_cast<size_t>(m_w) * m_h, 1e30f);
+        m_tri.assign(m_depth.size(), kNoTriangle);
     }
 
-    void DepthBuffer::clear() { std::fill(m_depth.begin(), m_depth.end(), 1e30f); }
+    void DepthBuffer::clear()
+    {
+        std::fill(m_depth.begin(), m_depth.end(), 1e30f);
+        std::fill(m_tri.begin(), m_tri.end(), kNoTriangle);
+    }
+
+    uint32_t DepthBuffer::triangle_at(float x, float y) const
+    {
+        const int cx = static_cast<int>(x * m_scale), cy = static_cast<int>(y * m_scale);
+        if (cx < 0 || cy < 0 || cx >= m_w || cy >= m_h || m_tri.empty())
+        {
+            return kNoTriangle;
+        }
+        return m_tri[static_cast<size_t>(cy) * m_w + cx];
+    }
 
     void DepthBuffer::triangles(const std::vector<Screen>& pts, const std::vector<uint32_t>& indices)
     {
@@ -643,8 +658,12 @@ namespace uuepbs::mesh
                         continue;
                     }
                     const float z = 1.0f / (w0 * za + w1 * zb + w2 * zc);
-                    float& d = m_depth[static_cast<size_t>(y) * m_w + x];
-                    d = std::min(d, z);
+                    const size_t at = static_cast<size_t>(y) * m_w + x;
+                    if (z < m_depth[at])
+                    {
+                        m_depth[at] = z;
+                        m_tri[at] = static_cast<uint32_t>(t / 3);
+                    }
                 }
             }
         }

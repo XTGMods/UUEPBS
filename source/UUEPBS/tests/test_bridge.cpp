@@ -71,13 +71,13 @@ int main(int argc, char** argv)
     CHECK(en && en->party.size() == 1 && en->party[0].label == "Sciel" && en->party[0].engine == "BP_Pawn_AICompanion_Sciel_C_2");
     CHECK(en && en->rigs.size() == 1 && en->rigs[0].label == "Eve Body" && en->rigs[0].owner == "Eve (player)" && en->rigs[0].actor == "player"
           && en->rigs[0].engine == "SkeletalMeshComponent_2147482611" && en->rigs[0].owner_engine == "BP_Eve_C_0");
-    // mesh overlay prototype: the mview report exactly as uuepbs_meshview.lua formats it (11 fields), and
+    // mesh overlay prototype: the mview report exactly as uuepbs_meshview.lua formats it (12 fields), and
     // view-only meshes (vrig) that come after the edited ones; a broken vrig is dropped, the rigs stay
     auto mv = parse_lua_state("UBS1 s 9\nrig\t1000\tBody\t1\tWuChang (player)\tplayer\nbones\troot\tpelvis\nparents\t-1\t0\n"
                               "vrig\t2000\tJacket\tWuChang (player)\tplayer\nbones\troot\tspine\tarm\nparents\t-1\t0\t1\n"
                               "vrig\t3000\tBroken\tWuChang (player)\tplayer\nbones\troot\tspine\nparents\t-1\n"
                               "mview\t2000\t5A0\t6B0\t10.0000 -20.5000 30.2500\t1.00000 90.00000 -2.50000\t1.000000 1.000000 1.000000\t"
-                              "-300.0000 0.0000 160.0000\t-10.00000 45.00000 0.00000\t90.0000\t/Game/W/SK_Jacket.SK_Jacket\n#end 9\n");
+                              "-300.0000 0.0000 160.0000\t-10.00000 45.00000 0.00000\t90.0000\t/Game/W/SK_Jacket.SK_Jacket\t1\n#end 9\n");
     CHECK(mv && mv->rigs.size() == 1 && mv->rigs[0].names.size() == 2);
     CHECK(mv && mv->views.size() == 1 && mv->views[0].address == 0x2000 && mv->views[0].label == "Jacket" && mv->views[0].owner == "WuChang (player)"
           && mv->views[0].actor == "player" && mv->views[0].names.size() == 3 && mv->views[0].parents[2] == 1);
@@ -85,7 +85,8 @@ int main(int argc, char** argv)
     CHECK(mv && mv->mview.location[1] == -20.5 && mv->mview.rotation[1] == 90.0 && mv->mview.camera_location[0] == -300.0
           && mv->mview.camera_rotation[1] == 45.0 && mv->mview.fov == 90.0 && mv->mview.mesh_path == "/Game/W/SK_Jacket.SK_Jacket");
     auto mold = parse_lua_state("UBS1 s 11\nmview\t2000\t5A0\t6B0\t1 2 3\t0 0 0\t1 1 1\t0 0 0\t0 0 0\t90\n#end 11\n");
-    CHECK(mold && mold->mview.valid && mold->mview.mesh_path.empty()); // an older script without the path
+    CHECK(mv && mv->mview.nanite);
+    CHECK(mold && mold->mview.valid && mold->mview.mesh_path.empty() && !mold->mview.nanite); // an older script without the path
     auto mshort = parse_lua_state("UBS1 s 10\nmview\t2000\t5A0\t6B0\t1 2 3\t0 0 0\t1 1 1\t0 0 0\t0 0\t90\n#end 10\n");
     CHECK(mshort && !mshort->mview.valid); // a camera rotation with two numbers is not a sample
     std::printf(fails ? "BRIDGE TESTS FAILED\n" : "bridge tests passed\n");

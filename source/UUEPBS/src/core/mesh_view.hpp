@@ -70,6 +70,8 @@ namespace uuepbs::overlay
         size_t undo_steps{}, redo_steps{};
         std::string live_state;     // where the sculpt shows: the game's mesh, or why only the overlay
         bool live_ok{};
+        bool nanite{};              // Nanite draws the mesh: the sculptor is off for it until Nanite is off
+        size_t welded{};            // points split over several vertices (seams): each moves as one
         std::string sculpt_message; // the last save / load / undo result
         uint64_t sculpt_revision{}; // grows with every sculpt_message
     };

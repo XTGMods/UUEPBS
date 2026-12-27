@@ -7,8 +7,9 @@
 //   * draws points or a wireframe, a weight heat map for one bone, the selection, and a brush in pick mode
 //   * Real-time 3D Model Sculptor: moves, rotates and scales the selection (Shift + left drag / middle drag /
 //     wheel, or Blender's G / R / S with X / Y / Z), 10 undo steps, saves the result as a .ubsmorph morph of
-//     the costume worn (core/mesh_sculpt.hpp, core/morph_file.hpp). The sculpt shows in the overlay; the
-//     game's own mesh is not changed yet.
+//     the costume worn (core/mesh_sculpt.hpp, core/morph_file.hpp). The sculpt is written into the game's own
+//     position buffer; split seam vertices move as one (core/mesh_topology.hpp), the surface under the cursor
+//     is known (for the brushes), and a mesh drawn by Nanite is left alone.
 //
 // How it is drawn: a separate layered, click-through, top-most window over the game's client area, filled
 // on the CPU and handed to the desktop compositor with UpdateLayeredWindow. It has no Direct3D device and

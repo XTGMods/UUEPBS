@@ -45,6 +45,14 @@ namespace uuepbs::gpu
         // Writes `bytes` bytes at `offset` into the buffer `rhi` (`size`: its size, as for fetch), waited for.
         // Keeps its queue between calls (the sculptor writes while the mouse drags).
         bool write(uintptr_t rhi, uint32_t size, uint32_t offset, const void* data, uint32_t bytes, std::string& why);
+        // Several pieces at once (one copy, one wait: a brush touches scattered vertices).
+        struct Piece
+        {
+            uint32_t offset{}; // into the buffer
+            uint32_t bytes{};
+            const void* data{};
+        };
+        bool write(uintptr_t rhi, uint32_t size, const std::vector<Piece>& pieces, std::string& why);
         // Whether the RHI object still points at the resource (and place in it) it did when first seen: false once
         // the game has freed and reused it (the mesh's render data was rebuilt), so nothing is written into another buffer.
         bool still_same(uintptr_t rhi, uint32_t size);
@@ -59,8 +67,8 @@ namespace uuepbs::gpu
         };
         const Native& resolve(uintptr_t rhi, uint32_t size);
         Native resolve_now(uintptr_t rhi, uint32_t size);
-        bool write11(const Native& n, uint32_t offset, const void* data, uint32_t bytes, std::string& why);
-        bool write12(const Native& n, uint32_t offset, const void* data, uint32_t bytes, std::string& why);
+        bool write11(const Native& n, const std::vector<Piece>& pieces, std::string& why);
+        bool write12(const Native& n, const std::vector<Piece>& pieces, uint64_t total, std::string& why);
         void release_writer();
         bool fetch11(const Native& n, uint32_t size, std::vector<uint8_t>& out, std::string& why);
         bool fetch12(const Native& n, uint32_t size, std::vector<uint8_t>& out, std::string& why);

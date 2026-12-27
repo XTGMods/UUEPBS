@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <utility>
 
 namespace uuepbs::mesh
@@ -173,6 +174,47 @@ namespace uuepbs::mesh
         return std::atan2(-(y - cy), x - cx);
     }
 
+    std::vector<Run> changed_runs(const std::vector<float>& want, const std::vector<float>& have, uint32_t gap, size_t most)
+    {
+        std::vector<Run> runs;
+        const size_t n = std::min(want.size(), have.size()) / 3;
+        for (size_t v = 0; v < n; ++v)
+        {
+            if (std::memcmp(&want[v * 3], &have[v * 3], 12) == 0)
+            {
+                continue;
+            }
+            const uint32_t at = static_cast<uint32_t>(v);
+            if (!runs.empty() && at - (runs.back().first + runs.back().count) <= gap)
+            {
+                runs.back().count = at - runs.back().first + 1;
+            }
+            else
+            {
+                runs.push_back({at, 1});
+            }
+        }
+        most = std::max<size_t>(most, 1);
+        while (runs.size() > most)
+        {
+            // join the two runs with the smallest gap between them
+            size_t best = 0;
+            uint32_t best_gap = 0xFFFFFFFFu;
+            for (size_t i = 0; i + 1 < runs.size(); ++i)
+            {
+                const uint32_t g = runs[i + 1].first - (runs[i].first + runs[i].count);
+                if (g < best_gap)
+                {
+                    best_gap = g;
+                    best = i;
+                }
+            }
+            runs[best].count = runs[best + 1].first + runs[best + 1].count - runs[best].first;
+            runs.erase(runs.begin() + static_cast<std::ptrdiff_t>(best) + 1);
+        }
+        return runs;
+    }
+
     // ---- Sculpt -------------------------------------------------------------------------------------
 
     void Sculpt::reset(const std::vector<float>& rest)
@@ -183,6 +225,76 @@ namespace uuepbs::mesh
         m_verts.clear();
         m_undo.clear();
         m_redo.clear();
+        m_stroking = false;
+        m_stroke.clear();
+        m_touched.clear();
+    }
+
+    void Sculpt::stroke_begin()
+    {
+        if (active())
+        {
+            cancel();
+        }
+        if (m_stroking)
+        {
+            stroke_end();
+        }
+        m_stroking = true;
+        m_stroke.clear();
+        m_touched.assign(vertex_count(), 0);
+    }
+
+    void Sculpt::stroke_set(uint32_t v, const float p[3])
+    {
+        if (!m_stroking || v >= vertex_count())
+        {
+            return;
+        }
+        if (m_touched[v] == 0)
+        {
+            Change c{v, {m_now[v * 3], m_now[v * 3 + 1], m_now[v * 3 + 2]}, {}};
+            m_stroke.push_back(c);
+            m_touched[v] = static_cast<uint32_t>(m_stroke.size());
+        }
+        std::copy(p, p + 3, m_now.begin() + v * 3);
+    }
+
+    void Sculpt::stroke_end()
+    {
+        if (!m_stroking)
+        {
+            return;
+        }
+        m_stroking = false;
+        Step step;
+        step.reserve(m_stroke.size());
+        for (Change c : m_stroke)
+        {
+            std::copy(m_now.begin() + c.vertex * 3, m_now.begin() + c.vertex * 3 + 3, c.after);
+            if (!same(c.before, c.after, 0.0f))
+            {
+                step.push_back(c);
+            }
+        }
+        m_stroke.clear();
+        m_touched.clear();
+        push(std::move(step), false);
+    }
+
+    void Sculpt::stroke_cancel()
+    {
+        if (!m_stroking)
+        {
+            return;
+        }
+        for (const Change& c : m_stroke)
+        {
+            std::copy(c.before, c.before + 3, m_now.begin() + c.vertex * 3);
+        }
+        m_stroking = false;
+        m_stroke.clear();
+        m_touched.clear();
     }
 
     size_t Sculpt::moved(float epsilon) const
@@ -201,6 +313,7 @@ namespace uuepbs::mesh
         {
             cancel();
         }
+        stroke_end();
         m_verts.clear();
         m_world.clear();
         m_inverse.clear();
@@ -338,6 +451,7 @@ namespace uuepbs::mesh
         {
             cancel();
         }
+        stroke_end();
         if (positions.size() != m_now.size())
         {
             return false;
@@ -373,6 +487,11 @@ namespace uuepbs::mesh
             cancel();
             return true;
         }
+        if (m_stroking)
+        {
+            stroke_cancel(); // Ctrl+Z during a stroke drops the stroke, as during a transform
+            return true;
+        }
         if (m_undo.empty())
         {
             return false;
@@ -385,7 +504,7 @@ namespace uuepbs::mesh
 
     bool Sculpt::redo()
     {
-        if (active() || m_redo.empty())
+        if (active() || m_stroking || m_redo.empty())
         {
             return false;
         }

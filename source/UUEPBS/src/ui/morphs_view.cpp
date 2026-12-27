@@ -63,9 +63,18 @@ namespace uuepbs::ui
         {
             wrapped(good(), st.tool);
         }
-        char line[160];
+        char line[200];
         std::snprintf(line, sizeof(line), "%zu vertices sculpted; %zu undo, %zu redo steps", st.sculpted, st.undo_steps, st.redo_steps);
         ImGui::TextColored(muted(), "%s", line);
+        if (st.welded > 0)
+        {
+            ImGui::SameLine();
+            std::snprintf(line, sizeof(line), "(%zu seam points move as one)", st.welded);
+            ImGui::TextColored(muted(), "%s", line);
+            tooltip("Where the mesh splits one point of its surface into several vertices (UV seams, hard edges),\n"
+                    "selecting and moving any of them takes all of them, so the surface never opens up.");
+        }
+        ImGui::BeginDisabled(st.nanite);
         ImGui::BeginDisabled(st.undo_steps == 0);
         if (sk.button("Undo##sculpt"))
         {
@@ -89,6 +98,7 @@ namespace uuepbs::ui
         }
         ImGui::EndDisabled();
         tooltip("Puts the whole mesh back as it was read (one undo step).");
+        ImGui::EndDisabled(); // Nanite
         if (st.sculpt_revision != m_sculpt_said && !st.sculpt_message.empty())
         {
             m_sculpt_said = st.sculpt_revision;
@@ -109,7 +119,7 @@ namespace uuepbs::ui
         {
             name = name.back() == ' ' ? name.substr(0, name.size() - 1) : name.substr(1);
         }
-        ImGui::BeginDisabled(st.sculpted == 0 || name.empty());
+        ImGui::BeginDisabled(st.sculpted == 0 || name.empty() || st.nanite);
         if (sk.button("Save as morph"))
         {
             ov.sculpt(overlay::SculptCommand::Save, name);
@@ -149,7 +159,7 @@ namespace uuepbs::ui
                 ImGui::AlignTextToFramePadding();
                 ImGui::Text("%u", m.deltas);
                 ImGui::TableSetColumnIndex(3);
-                ImGui::BeginDisabled(other || st.vertices == 0);
+                ImGui::BeginDisabled(other || st.vertices == 0 || st.nanite);
                 if (sk.button("Load"))
                 {
                     ov.sculpt(overlay::SculptCommand::Load, m.name);

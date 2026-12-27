@@ -2,15 +2,18 @@
 --
 -- The DLL asks for a component with a bridge_out line "mview <address hex>" while its overlay is on. This
 -- module then sends, a few times a second, what the engine says about that component and the camera:
---   mview <comp> <mesh asset> <camera manager> <x y z> <pitch yaw roll> <scale x y z> <camera x y z> <camera pitch yaw roll> <fov> <mesh path>
--- (the mesh asset's path, "/Game/.../SK_Jacket.SK_Jacket", names it in the sculptor's saved morphs)
+--   mview <comp> <mesh asset> <camera manager> <x y z> <pitch yaw roll> <scale x y z> <camera x y z> <camera pitch yaw roll> <fov> <mesh path> <nanite>
+-- (the mesh asset's path, "/Game/.../SK_Jacket.SK_Jacket", names it in the sculptor's saved morphs; nanite is 1
+-- when the mesh is drawn by Nanite: its NaniteSettings.bEnabled (UE 5.5+) with r.Nanite not 0. The sculptor
+-- cannot change such a mesh, so it switches itself off for it until Nanite is off)
 -- The DLL looks for the same numbers in those objects' memory (ComponentToWorld, the camera cache's POV)
 -- and from then on reads them itself every frame, so these reports only need to be occasional.
 -- Nothing here runs while the overlay is off.
 local M = {}
 
-local H = {} -- helpers from main.lua: find_comp(address), mesh_addr(comp), mesh_path(comp), controller(), address_num(obj), say(fmt, ...)
-local pathOf = { mesh = nil, path = "" } -- the last mesh asset's path (GetFullName once per mesh, not per sample)
+local H = {} -- helpers from main.lua: find_comp(address), mesh_addr(comp), mesh_asset(comp), mesh_path(comp), kismet(), controller(), address_num(obj), say(fmt, ...)
+local pathOf = { mesh = nil, path = "", nanite = false } -- the last mesh asset's path and Nanite flag (looked up once per mesh, not per sample)
+local cvar = { at = -100, nanite = 1 } -- r.Nanite, read every few seconds
 local wanted = nil -- component address (number) the DLL asked for
 local lastLine = nil
 local failures = 0
@@ -34,6 +37,37 @@ end
 
 function M.active()
     return wanted ~= nil
+end
+
+-- Whether the mesh asset asks for Nanite (UE 5.5+ skeletal meshes: NaniteSettings.bEnabled). Older engines have
+-- no such property: false.
+local function asset_nanite(comp)
+    local on = false
+    pcall(function()
+        local mesh = H.mesh_asset and H.mesh_asset(comp)
+        local settings = mesh and mesh.NaniteSettings
+        on = settings ~= nil and settings.bEnabled == true
+    end)
+    return on
+end
+
+-- r.Nanite (1 where it cannot be read: the mesh's own setting then decides).
+local function nanite_cvar()
+    local now = os.clock()
+    if now - cvar.at < 3 then
+        return cvar.nanite
+    end
+    cvar.at = now
+    pcall(function()
+        local kismet = H.kismet and H.kismet()
+        if kismet then
+            local v = kismet:GetConsoleVariableIntValue("r.Nanite")
+            if type(v) == "number" then
+                cvar.nanite = v
+            end
+        end
+    end)
+    return cvar.nanite
 end
 
 local function xyz(v)
@@ -61,7 +95,9 @@ function M.sample()
         if mesh ~= pathOf.mesh then
             pathOf.mesh = mesh
             pathOf.path = (H.mesh_path and H.mesh_path(comp) or ""):gsub("[\t\r\n]", " ")
+            pathOf.nanite = asset_nanite(comp)
         end
+        local nanite = pathOf.nanite and nanite_cvar() ~= 0
         local pc = H.controller and H.controller()
         local pcm = pc and pc.PlayerCameraManager
         local pcmAddr = pcm and H.address_num and H.address_num(pcm) or 0
@@ -71,8 +107,8 @@ function M.sample()
             cp, cyw, cr = pyr(pcm:GetCameraRotation())
             fov = tonumber(pcm:GetFOVAngle()) or 90
         end
-        return string.format("mview\t%X\t%X\t%X\t%.4f %.4f %.4f\t%.5f %.5f %.5f\t%.6f %.6f %.6f\t%.4f %.4f %.4f\t%.5f %.5f %.5f\t%.4f\t%s", wanted,
-            mesh or 0, pcmAddr or 0, x, y, z, p, yw, r, sx, sy, sz, cx, cy, cz, cp, cyw, cr, fov, pathOf.path)
+        return string.format("mview\t%X\t%X\t%X\t%.4f %.4f %.4f\t%.5f %.5f %.5f\t%.6f %.6f %.6f\t%.4f %.4f %.4f\t%.5f %.5f %.5f\t%.4f\t%s\t%s", wanted,
+            mesh or 0, pcmAddr or 0, x, y, z, p, yw, r, sx, sy, sz, cx, cy, cz, cp, cyw, cr, fov, pathOf.path, nanite and "1" or "0")
     end)
     if not ok then
         failures = failures + 1

@@ -1,11 +1,14 @@
 // Host-side tests for the Real-time 3D Model Sculptor: the .ubsmorph file (core/morph_file: round trip,
 // damage and other meshes refused, atomic save, make/apply with normals) and the sculpt (core/mesh_sculpt:
 // move / rotate / scale in the world taken back through each vertex's skinning, the camera maths the
-// mouse tools use, the 10-step undo and redo).
+// mouse tools use, the 10-step undo and redo), the sculptor's foundations (core/mesh_topology: welded seams,
+// neighbours, normals, the surface under the cursor; stroke undo; the changed runs written to the game).
 //   test_sculptor [work dir]
 #include "core/mesh_sculpt.hpp"
+#include "core/mesh_topology.hpp"
 #include "core/morph_file.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -310,11 +313,238 @@ static void test_sculpt()
     CHECK(!s.begin(Sculpt::Tool::Move, {}, worldOf, pivot) && !s.begin(Sculpt::Tool::Move, {999}, worldOf, pivot));
 }
 
+// The grid with its middle column split in two, as a UV seam does: vertices 1 and 5 and 9 get copies 12 13 14
+// that the right half's triangles use.
+static void seam_grid(std::vector<float>& xyz, std::vector<uint32_t>& idx)
+{
+    grid(xyz, idx);
+    for (const uint32_t v : {1u, 5u, 9u})
+    {
+        xyz.insert(xyz.end(), {xyz[v * 3], xyz[v * 3 + 1], xyz[v * 3 + 2]});
+    }
+    // quads x = 1..2 (triangles 2, 3 and 8, 9) use the copies
+    for (const size_t t : {2u, 3u, 8u, 9u})
+    {
+        for (int k = 0; k < 3; ++k)
+        {
+            uint32_t& i = idx[t * 3 + k];
+            i = i == 1 ? 12 : i == 5 ? 13 : i == 9 ? 14 : i;
+        }
+    }
+}
+
+static void test_topology()
+{
+    std::vector<float> xyz;
+    std::vector<uint32_t> idx;
+    seam_grid(xyz, idx);
+    Topology t;
+    t.build(xyz, idx);
+    CHECK(t.vertex_count() == 15 && t.group_count() == 12 && t.welded_groups() == 3 && t.triangle_count() == 12);
+    CHECK(t.group_of(1) == t.group_of(12) && t.group_of(5) == t.group_of(13) && t.group_of(9) == t.group_of(14) && t.group_of(1) != t.group_of(2));
+    // a point a hair away (rounding) still welds; one 0.1 cm away does not
+    {
+        std::vector<float> near_xyz = xyz;
+        near_xyz[12 * 3] += 0.0004f;
+        near_xyz[13 * 3] += 0.1f;
+        Topology u;
+        u.build(near_xyz, idx);
+        CHECK(u.group_of(1) == u.group_of(12) && u.group_of(5) != u.group_of(13) && u.welded_groups() == 2);
+    }
+    // expand / spread: one vertex of a split point brings its copies
+    const std::vector<uint32_t> e = t.expand({5, 0});
+    CHECK((e == std::vector<uint32_t>{0, 5, 13}));
+    std::vector<uint8_t> flags(15, 0);
+    t.spread({13}, 1, flags);
+    CHECK(flags[5] == 1 && flags[13] == 1 && flags[4] == 0);
+    // neighbours across the seam: the middle point (5 / 13) touches 1 4 6 9, and 2 (through the copies), 8
+    const uint32_t g = t.group_of(5);
+    std::vector<uint32_t> nb(t.neighbours().begin() + t.neighbour_first(g), t.neighbours().begin() + t.neighbour_first(g + 1));
+    std::vector<uint32_t> want;
+    for (const uint32_t v : {1u, 2u, 4u, 6u, 8u, 9u})
+    {
+        want.push_back(t.group_of(v));
+    }
+    std::sort(nb.begin(), nb.end());
+    std::sort(want.begin(), want.end());
+    CHECK(nb == want);
+    // normals: the grid lies in XZ, so every normal is along Y (one sign for all), the same for welded copies
+    std::vector<float> normals;
+    t.normals(xyz, idx, normals);
+    CHECK(normals.size() == 45);
+    bool flat = true;
+    for (size_t v = 0; v < 15; ++v)
+    {
+        flat = flat && near(std::fabs(normals[v * 3 + 1]), 1.0, 1e-6) && near(normals[v * 3 + 1], normals[1], 1e-9);
+    }
+    CHECK(flat);
+    double n5[3];
+    CHECK(t.normal(g, xyz, idx, n5) && near(std::fabs(n5[1]), 1.0, 1e-9));
+    // a fold along the seam: the split point's normal takes both sides
+    std::vector<float> bent = xyz;
+    for (const uint32_t v : {2u, 6u, 10u, 3u, 7u, 11u})
+    {
+        bent[v * 3 + 1] -= (bent[v * 3] - 10.0f); // the right half tilts up out of the plane
+    }
+    double nf[3];
+    CHECK(t.normal(g, bent, idx, nf) && std::fabs(nf[0]) > 0.1 && std::fabs(nf[1]) > 0.5);
+    // a transform of a seam point moves both copies: the overlay expands the selection before begin()
+    Sculpt sc;
+    sc.reset(xyz);
+    const std::vector<Mat> worlds(t.expand({5}).size(), Mat{});
+    double pivot[3];
+    CHECK(sc.begin_with(Sculpt::Tool::Move, t.expand({5}), worlds, pivot));
+    sc.transform(translation(0, 3, 0));
+    sc.commit();
+    CHECK(near(sc.positions()[5 * 3 + 1], 3.0) && near(sc.positions()[13 * 3 + 1], 3.0) && sc.moved() == 2);
+}
+
+static void test_surface()
+{
+    std::vector<float> xyz;
+    std::vector<uint32_t> idx;
+    grid(xyz, idx); // x 0..30, z 100..120, in the plane y = 0
+    Topology t;
+    t.build(xyz, idx);
+    View view;
+    view.location[0] = 15, view.location[1] = -200, view.location[2] = 110;
+    view.rotation[1] = 90; // looking along +Y at the grid
+    view.width = 400, view.height = 300;
+    std::vector<Screen> screen;
+    project(view, xyz, screen);
+    DepthBuffer depth;
+    depth.resize(view.width, view.height, 0.5f);
+    depth.clear();
+    depth.triangles(screen, idx);
+    std::vector<Screen> target;
+    project(view, {12.0f, 0.0f, 104.0f}, target); // inside the first quad's... second triangle (b c d of quad 1)
+    const SurfaceHit hit = surface_at(depth, view, screen, xyz, idx, target[0].x, target[0].y, &t);
+    CHECK(hit.ok && hit.triangle != kNoTriangle);
+    CHECK(hit.ok && near(hit.point[0], 12.0, 0.6) && near(hit.point[1], 0.0, 1e-6) && near(hit.point[2], 104.0, 0.6));
+    CHECK(hit.ok && near(hit.normal[1], -1.0, 1e-6) && near(hit.face_normal[1], -1.0, 1e-6)); // toward the camera
+    CHECK(hit.ok && near(hit.depth, 200.0, 0.5));
+    CHECK(hit.ok && near(hit.weights[0] + hit.weights[1] + hit.weights[2], 1.0, 1e-9));
+    // the triangle it names really holds the point
+    if (hit.ok)
+    {
+        const uint32_t* c = &idx[hit.triangle * 3];
+        double lo[3] = {1e9, 1e9, 1e9}, hi[3] = {-1e9, -1e9, -1e9};
+        for (int k = 0; k < 3; ++k)
+        {
+            for (int i = 0; i < 3; ++i)
+            {
+                lo[i] = std::min(lo[i], static_cast<double>(xyz[c[k] * 3 + i]));
+                hi[i] = std::max(hi[i], static_cast<double>(xyz[c[k] * 3 + i]));
+            }
+        }
+        CHECK(hit.point[0] >= lo[0] - 1e-6 && hit.point[0] <= hi[0] + 1e-6 && hit.point[2] >= lo[2] - 1e-6 && hit.point[2] <= hi[2] + 1e-6);
+    }
+    // seen from behind, the normal still faces the camera
+    View back = view;
+    back.location[1] = 200;
+    back.rotation[1] = -90;
+    project(back, xyz, screen);
+    depth.clear();
+    depth.triangles(screen, idx);
+    project(back, {12.0f, 0.0f, 104.0f}, target);
+    const SurfaceHit b = surface_at(depth, back, screen, xyz, idx, target[0].x, target[0].y, &t);
+    CHECK(b.ok && near(b.normal[1], 1.0, 1e-6));
+    // off the mesh: nothing
+    CHECK(!surface_at(depth, view, screen, xyz, idx, 5.0f, 5.0f, &t).ok);
+    CHECK(depth.triangle_at(-10.0f, 3.0f) == kNoTriangle && depth.triangle_at(5000.0f, 3.0f) == kNoTriangle);
+}
+
+static void test_stroke()
+{
+    std::vector<float> xyz;
+    std::vector<uint32_t> idx;
+    grid(xyz, idx);
+    Sculpt sc;
+    sc.reset(xyz);
+    sc.stroke_begin();
+    CHECK(sc.stroking());
+    const float a[3] = {1, 2, 3}, b[3] = {4, 5, 6}, c[3] = {7, 8, 9};
+    sc.stroke_set(2, a); // dab 1
+    sc.stroke_set(3, b);
+    sc.stroke_set(2, c); // dab 2 touches vertex 2 again
+    sc.stroke_set(99, c); // outside the mesh: ignored
+    CHECK(sc.stroke_touched() == 2 && sc.positions()[2 * 3] == 7.0f);
+    sc.stroke_end();
+    CHECK(!sc.stroking() && sc.undo_steps() == 1 && sc.moved() == 2);
+    CHECK(sc.undo() && sc.positions()[2 * 3] == xyz[2 * 3] && sc.positions()[3 * 3 + 1] == xyz[3 * 3 + 1] && sc.moved() == 0);
+    CHECK(sc.redo() && sc.positions()[2 * 3 + 2] == 9.0f && sc.positions()[3 * 3] == 4.0f);
+    // cancel puts every touched vertex back; undo during a stroke cancels it
+    sc.stroke_begin();
+    sc.stroke_set(0, a);
+    sc.stroke_cancel();
+    CHECK(sc.positions()[0] == xyz[0] && sc.undo_steps() == 1);
+    sc.stroke_begin();
+    sc.stroke_set(0, a);
+    CHECK(sc.undo() && !sc.stroking() && sc.positions()[0] == xyz[0] && sc.undo_steps() == 1);
+    // a stroke that ends where it started is no undo step
+    const float start[3] = {sc.positions()[6], sc.positions()[7], sc.positions()[8]};
+    sc.stroke_begin();
+    sc.stroke_set(2, a);
+    sc.stroke_set(2, start);
+    const size_t before = sc.undo_steps();
+    sc.stroke_end();
+    CHECK(sc.undo_steps() == before);
+    // a transform ends a stroke (kept); strokes count toward the 10 undo steps
+    sc.stroke_begin();
+    sc.stroke_set(1, b);
+    double pivot[3];
+    CHECK(sc.begin_with(Sculpt::Tool::Move, {4}, {Mat{}}, pivot));
+    CHECK(!sc.stroking() && sc.positions()[1 * 3] == 4.0f);
+    sc.cancel();
+    for (int i = 0; i < 14; ++i)
+    {
+        sc.stroke_begin();
+        const float p[3] = {static_cast<float>(i), 0, 0};
+        sc.stroke_set(5, p);
+        sc.stroke_end();
+    }
+    CHECK(sc.undo_steps() == kUndoSteps);
+}
+
+static void test_runs()
+{
+    std::vector<float> have(300 * 3, 0.0f), want = have;
+    CHECK(changed_runs(want, have).empty());
+    for (const size_t v : {3u, 5u, 100u, 101u, 140u, 299u})
+    {
+        want[v * 3 + 1] = 1.0f;
+    }
+    const std::vector<Run> runs = changed_runs(want, have, 32, 64);
+    // 3 and 5 join (gap 1), 100 101 and 140 are 38 apart: two runs; 299 alone
+    CHECK(runs.size() == 4);
+    CHECK(runs.size() == 4 && runs[0].first == 3 && runs[0].count == 3 && runs[1].first == 100 && runs[1].count == 2 && runs[2].first == 140 &&
+          runs[2].count == 1 && runs[3].first == 299 && runs[3].count == 1);
+    const std::vector<Run> wide = changed_runs(want, have, 40, 64);
+    CHECK(wide.size() == 3 && wide[1].first == 100 && wide[1].count == 41);
+    // at most `most` runs: the closest join first (100..101 with 140, then 3..5 with them)
+    const std::vector<Run> two = changed_runs(want, have, 0, 2);
+    CHECK(two.size() == 2 && two[0].first == 3 && two[0].count == 138 && two[1].first == 299);
+    // every changed vertex lies in a run
+    size_t covered = 0;
+    for (const Run& r : runs)
+    {
+        for (uint32_t v = r.first; v < r.first + r.count; ++v)
+        {
+            covered += std::memcmp(&want[v * 3], &have[v * 3], 12) != 0 ? 1 : 0;
+        }
+    }
+    CHECK(covered == 6);
+}
+
 int main(int argc, char** argv)
 {
     const fs::path root = argc > 1 ? fs::path(argv[1]) : fs::temp_directory_path() / "uuepbs_sculptor_test";
     test_file(root);
     test_sculpt();
+    test_topology();
+    test_surface();
+    test_stroke();
+    test_runs();
     std::printf(g_fail ? "%d failure(s)\n" : "sculptor: all checks passed\n", g_fail);
     return g_fail ? 1 : 0;
 }

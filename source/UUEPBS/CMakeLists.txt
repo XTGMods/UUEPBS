@@ -58,6 +58,7 @@ add_library(UUEPBS SHARED
     src/core/mesh_data.cpp
     src/core/mesh_probe.cpp
     src/core/mesh_sculpt.cpp
+    src/core/mesh_topology.cpp
     src/core/bridge.cpp
     src/core/mirror.cpp
     src/core/morph_file.cpp

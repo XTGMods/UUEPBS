@@ -131,7 +131,8 @@ In Pick mode, with the mouse over the game:
 - **Show it on the game's mesh** (on by default, experimental): the sculpted positions are written into the
   mesh's own GPU position buffer, the one they were read from, so the game draws, animates and shadows the
   sculpt (GPU skinning and the skin cache both read that buffer; morph targets still go on top). Only the
-  vertices from the first to the last changed one are written, at most ~30 times a second. D3D12: an upload
+  runs of vertices that changed are written (runs closer than 32 vertices joined, at most 64 a write, all in
+  one copy), ~30 times a second, ~60 while the mouse drives the mesh. D3D12: an upload
   buffer copied on our own queue, the buffer held in `COPY_DEST` for the copy (from `GENERIC_READ`, the
   untracked read state static buffers sit in); D3D11: `UpdateSubresource` inside the multithread lock
   (default-usage buffers only, immutable ones are refused). Off puts the mesh back as it was read.
@@ -141,6 +142,24 @@ In Pick mode, with the mouse over the game:
   the sculpted positions are not mistaken for the original ones.
 - Not updated yet: normals and tangents (lighting is the old shape's), other LODs (a far-away character
   switches to LOD 1 unsculpted), the overlay's own drawing of morph targets.
+
+### Foundations for the brushes (Phase 0 of the quasi-Blender plan)
+
+- **Seams move as one.** A mesh as the GPU holds it splits a point of the surface into several vertices
+  wherever its triangles need different data (UV seams, hard edges, section borders). When a mesh is read,
+  vertices at the same reference position (within 0.001 cm) are welded into one point (`core/mesh_topology`;
+  the log says how many points are split). The brush selects whole points and every transform moves them
+  whole, so a seam never opens. The tab shows how many seam points the mesh has.
+- **Topology**: each point's neighbours (by triangle edges, across seams) and triangles, and normals in any
+  pose, for Smooth, Clay, Grab and "connected only" proportional editing later.
+- **Surface picking**: the CPU depth buffer also keeps the nearest triangle per cell, so the point and normal
+  under the cursor are known (perspective-correct, smooth over welded points). In Pick mode a short cyan line
+  shows that normal under the cursor: where a brush will paint.
+- **Stroke undo**: `Sculpt` takes brush strokes (`stroke_begin` / `stroke_set` / `stroke_end`); a stroke is one
+  of the 10 undo steps, Ctrl+Z during one drops it.
+- **Nanite**: Lua sends whether the mesh is drawn by Nanite (its `NaniteSettings.bEnabled`, UE 5.5+, with
+  `r.Nanite` not 0). For such a mesh the sculptor is off: nothing is moved or written, and the tab says why.
+  It comes back by itself once Nanite is off, since Lua reports it with every sample.
 
 ### Saved morphs
 

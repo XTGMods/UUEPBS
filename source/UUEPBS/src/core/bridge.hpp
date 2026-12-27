@@ -27,7 +27,7 @@
 //     play <tab> <actor key> <tab> <animation name>    (optional: the montage, else the single animation, it plays)
 //     cmd <tab> <id> <tab> <verb> <tab> <argument>
 //     mview <tab> <component hex> <tab> <mesh asset hex> <tab> <camera manager hex> <tab> <x y z> <tab> <pitch yaw roll>
-//           <tab> <scale x y z> <tab> <camera x y z> <tab> <camera pitch yaw roll> <tab> <fov>
+//           <tab> <scale x y z> <tab> <camera x y z> <tab> <camera pitch yaw roll> <tab> <fov> <tab> <mesh path> <tab> <nanite 0|1>
 //     vrig <tab> <address hex> <tab> <label> <tab> <owner> <tab> <actor key>, then bones / parents lines
 //                                                       (mesh overlay prototype: a mesh that is not edited, e.g. a costume
 //                                                        piece on its own skeleton; the overlay can show it, nothing edits it)
@@ -131,6 +131,7 @@ namespace uuepbs::bridge
         double location[3]{}, rotation[3]{}, scale[3]{1.0, 1.0, 1.0};
         double camera_location[3]{}, camera_rotation[3]{}, fov{};
         std::string mesh_path; // the mesh asset ("/Game/.../SK_Jacket.SK_Jacket"), empty from older scripts
+        bool nanite{};         // the mesh is drawn by Nanite (UE 5.5+ skinned Nanite with r.Nanite on): it cannot be sculpted
     };
 
     struct LuaState

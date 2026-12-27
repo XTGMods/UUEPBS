@@ -159,6 +159,7 @@ namespace uuepbs::bridge
                 m.valid = m.component != 0 && three(f[4], m.location) && three(f[5], m.rotation) && three(f[6], m.scale) &&
                           three(f[7], m.camera_location) && three(f[8], m.camera_rotation) && std::sscanf(fov.c_str(), "%lf", &m.fov) == 1;
                 m.mesh_path = f.size() >= 11 ? std::string(f[10]) : std::string();
+                m.nanite = f.size() >= 12 && f[11] == "1";
             }
             else if (kind == "gone" && f.size() >= 2 && !f[1].empty())
             {

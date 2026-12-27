@@ -3542,6 +3542,12 @@ if Config.MeshOverlay == true then
             mesh_path = function(comp)
                 return mesh_path(comp)
             end,
+            mesh_asset = function(comp)
+                return mesh_asset(comp)
+            end,
+            kismet = function()
+                return engine_class("/Script/Engine.Default__KismetSystemLibrary") -- its default object (cached)
+            end,
             find_comp = function(addr)
                 for _, list in ipairs({ rigs, late.viewRigs or {} }) do
                     for _, r in ipairs(list) do

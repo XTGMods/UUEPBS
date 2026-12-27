@@ -11,6 +11,9 @@
 // as the mouse moves (always relative to the start), then commit() or cancel(). A commit is one undo step;
 // at most kUndoSteps are kept.
 //
+// Brushes work by strokes instead: stroke_begin(), then stroke_set() for every vertex a dab moves (the first
+// time a vertex is touched its old position is kept), then stroke_end(): the whole stroke is one undo step.
+//
 // Portable: no Windows headers, host tested (tests/test_sculptor.cpp).
 #pragma once
 
@@ -50,6 +53,15 @@ namespace uuepbs::mesh
 
     // Screen-space angle of (x, y) around (cx, cy), counter-clockwise on screen (y grows down), radians.
     double screen_angle(double cx, double cy, double x, double y);
+
+    // The vertices where `want` differs from `have` (x y z per vertex), as runs {first vertex, count}. Runs
+    // closer than `gap` vertices are joined (one write is cheaper than two small ones), and when more than
+    // `most` runs are left the closest are joined until `most` remain.
+    struct Run
+    {
+        uint32_t first{}, count{};
+    };
+    std::vector<Run> changed_runs(const std::vector<float>& want, const std::vector<float>& have, uint32_t gap = 32, size_t most = 64);
 
     // ---- the sculpt ---------------------------------------------------------------------------------
 
@@ -93,6 +105,16 @@ namespace uuepbs::mesh
         // Sets the positions to a whole other shape (a loaded morph): one undo step.
         bool set_positions(const std::vector<float>& positions);
 
+        // A brush stroke (cancels a transform going on). stroke_set() moves vertex v to p (rest space); the stroke
+        // keeps where each vertex was when it first touched it. stroke_end() keeps it as one undo step,
+        // stroke_cancel() puts every touched vertex back.
+        void stroke_begin();
+        bool stroking() const { return m_stroking; }
+        void stroke_set(uint32_t v, const float p[3]);
+        size_t stroke_touched() const { return m_stroke.size(); }
+        void stroke_end();
+        void stroke_cancel();
+
         bool undo();
         bool redo();
         size_t undo_steps() const { return m_undo.size(); }
@@ -116,6 +138,9 @@ namespace uuepbs::mesh
         std::vector<float> m_start;    // its rest-space position when the transform began
         double m_pivot[3]{};
         std::vector<Step> m_undo, m_redo;
+        bool m_stroking{};
+        Step m_stroke;                  // touched vertices: before = first seen, after = filled in at the end
+        std::vector<uint32_t> m_touched; // vertex -> index into m_stroke + 1 (0: not touched), sized lazily
     };
 
     template <class WorldOf> bool Sculpt::begin(Tool tool, const std::vector<uint32_t>& vertices, WorldOf&& to_world, double pivot[3])

@@ -453,20 +453,40 @@ namespace uuepbs::gpu
 
     bool Readback::write(uintptr_t rhi, uint32_t size, uint32_t offset, const void* data, uint32_t bytes, std::string& why)
     {
+        return write(rhi, size, std::vector<Piece>{{offset, bytes, data}}, why);
+    }
+
+    bool Readback::write(uintptr_t rhi, uint32_t size, const std::vector<Piece>& pieces, std::string& why)
+    {
         const Native& n = resolve(rhi, size);
-        if (!n.api || n.capacity < size || static_cast<uint64_t>(offset) + bytes > size)
+        if (!n.api || n.capacity < size)
         {
             why = "not a GPU buffer of that size";
             return false;
         }
-        if (bytes == 0)
+        std::vector<Piece> todo;
+        uint64_t total = 0;
+        for (const Piece& p : pieces)
+        {
+            if (static_cast<uint64_t>(p.offset) + p.bytes > size || (p.bytes && !p.data))
+            {
+                why = "a piece lies outside the buffer";
+                return false;
+            }
+            if (p.bytes)
+            {
+                todo.push_back(p);
+                total += (p.bytes + 15u) & ~15u; // pieces 16-byte aligned in the upload buffer
+            }
+        }
+        if (todo.empty())
         {
             return true;
         }
-        return n.api == 12 ? write12(n, offset, data, bytes, why) : write11(n, offset, data, bytes, why);
+        return n.api == 12 ? write12(n, todo, total, why) : write11(n, todo, why);
     }
 
-    bool Readback::write12(const Native& n, uint32_t offset, const void* data, uint32_t bytes, std::string& why)
+    bool Readback::write12(const Native& n, const std::vector<Piece>& pieces, uint64_t total, std::string& why)
     {
         auto* dst = static_cast<ID3D12Resource*>(n.resource);
         D3D12_HEAP_PROPERTIES hp{};
@@ -480,8 +500,14 @@ namespace uuepbs::gpu
                 why = "could not map the buffer";
                 return false;
             }
-            std::memcpy(static_cast<uint8_t*>(mapped) + n.offset + offset, data, bytes);
-            const D3D12_RANGE wrote{static_cast<SIZE_T>(n.offset + offset), static_cast<SIZE_T>(n.offset + offset + bytes)};
+            SIZE_T lo = ~SIZE_T{0}, hi = 0;
+            for (const Piece& p : pieces)
+            {
+                std::memcpy(static_cast<uint8_t*>(mapped) + n.offset + p.offset, p.data, p.bytes);
+                lo = std::min<SIZE_T>(lo, static_cast<SIZE_T>(n.offset + p.offset));
+                hi = std::max<SIZE_T>(hi, static_cast<SIZE_T>(n.offset + p.offset + p.bytes));
+            }
+            const D3D12_RANGE wrote{lo, hi};
             dst->Unmap(0, &wrote);
             return true;
         }
@@ -528,7 +554,7 @@ namespace uuepbs::gpu
             w.value = 0;
             w.event = CreateEventW(nullptr, FALSE, FALSE, nullptr);
         }
-        if (w.upload_size < bytes)
+        if (w.upload_size < total)
         {
             if (w.upload)
             {
@@ -539,7 +565,7 @@ namespace uuepbs::gpu
             heap.Type = D3D12_HEAP_TYPE_UPLOAD;
             D3D12_RESOURCE_DESC desc{};
             desc.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
-            desc.Width = (static_cast<uint64_t>(bytes) + 0xFFFF) & ~0xFFFFull;
+            desc.Width = (total + 0xFFFF) & ~0xFFFFull;
             desc.Height = 1;
             desc.DepthOrArraySize = 1;
             desc.MipLevels = 1;
@@ -562,8 +588,16 @@ namespace uuepbs::gpu
             why = "could not map the upload buffer";
             return false;
         }
-        std::memcpy(mapped, data, bytes);
-        const D3D12_RANGE wrote{0, bytes};
+        std::vector<uint64_t> at;
+        at.reserve(pieces.size());
+        uint64_t used = 0;
+        for (const Piece& p : pieces)
+        {
+            at.push_back(used);
+            std::memcpy(static_cast<uint8_t*>(mapped) + used, p.data, p.bytes);
+            used += (p.bytes + 15u) & ~15u;
+        }
+        const D3D12_RANGE wrote{0, static_cast<SIZE_T>(used)};
         upload->Unmap(0, &wrote);
 
         auto* alloc = static_cast<ID3D12CommandAllocator*>(w.allocator);
@@ -582,7 +616,10 @@ namespace uuepbs::gpu
         b.Transition.StateBefore = D3D12_RESOURCE_STATE_GENERIC_READ;
         b.Transition.StateAfter = D3D12_RESOURCE_STATE_COPY_DEST;
         list->ResourceBarrier(1, &b);
-        list->CopyBufferRegion(dst, n.offset + offset, upload, 0, bytes);
+        for (size_t i = 0; i < pieces.size(); ++i)
+        {
+            list->CopyBufferRegion(dst, n.offset + pieces[i].offset, upload, at[i], pieces[i].bytes);
+        }
         std::swap(b.Transition.StateBefore, b.Transition.StateAfter);
         list->ResourceBarrier(1, &b);
         if (FAILED(list->Close()))
@@ -618,7 +655,7 @@ namespace uuepbs::gpu
         return true;
     }
 
-    bool Readback::write11(const Native& n, uint32_t offset, const void* data, uint32_t bytes, std::string& why)
+    bool Readback::write11(const Native& n, const std::vector<Piece>& pieces, std::string& why)
     {
         auto* dst = static_cast<ID3D11Buffer*>(n.resource);
         D3D11_BUFFER_DESC d{};
@@ -646,8 +683,11 @@ namespace uuepbs::gpu
                 Sleep(100);
             }
             mt->Enter();
-            const D3D11_BOX box{static_cast<UINT>(n.offset + offset), 0, 0, static_cast<UINT>(n.offset + offset + bytes), 1, 1};
-            ctx->UpdateSubresource(dst, 0, &box, data, 0, 0);
+            for (const Piece& p : pieces)
+            {
+                const D3D11_BOX box{static_cast<UINT>(n.offset + p.offset), 0, 0, static_cast<UINT>(n.offset + p.offset + p.bytes), 1, 1};
+                ctx->UpdateSubresource(dst, 0, &box, p.data, 0, 0);
+            }
             mt->Leave();
             ok = true;
         }

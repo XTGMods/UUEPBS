@@ -3,6 +3,7 @@
 
 #include "../core/mesh_probe.hpp"
 #include "../core/mesh_sculpt.hpp"
+#include "../core/mesh_topology.hpp"
 #include "../core/morph_file.hpp"
 #include "../core/presets.hpp"
 #include "../core/registry.hpp"
@@ -620,6 +621,11 @@ namespace uuepbs::overlay
             {
                 input_block::set(false, nullptr, nullptr); // the game gets its input back whenever the overlay is not up
                 g_owns_undo.store(false);
+                if (m_sculpt && m_sculpt->stroking())
+                {
+                    m_sculpt->stroke_end(); // a stroke keeps what it did so far
+                    sync();
+                }
                 if (m_sculpt && m_sculpt->active())
                 {
                     m_sculpt->cancel(); // a transform does not outlive the overlay (alt-tab, window closed)
@@ -677,6 +683,7 @@ namespace uuepbs::overlay
                     }
                 }
                 fps = s.fps;
+                m_nanite = sample.valid && sample.nanite;
                 if (!s.shown)
                 {
                     set_state("off");
@@ -872,7 +879,25 @@ namespace uuepbs::overlay
                 g_owns_undo.store(keys);
                 commands();
                 const bool busy = sculpt_frame(s, in, keys, view, pose, to_world);
+                if (m_drag != Drag::None || (m_sculpt && m_sculpt->stroking()))
+                {
+                    fps = std::max(fps, 60); // the mouse drives the mesh: as smooth as the overlay can
+                }
                 push_to_game(s);
+                // the surface under the cursor (the brushes paint there); shown as a short normal while picking
+                m_hit = {};
+                if (s.pick && depth && over && in.x >= 0)
+                {
+                    m_hit = mesh::surface_at(m_depth, view, m_screen, m_world, m_lod.indices, in.x, in.y, m_topo);
+                    if (m_hit.ok)
+                    {
+                        const double len = mesh::pixel_size(view, m_hit.depth) * 24.0; // 24 pixels long
+                        const double tip[3] = {m_hit.point[0] + m_hit.normal[0] * len, m_hit.point[1] + m_hit.normal[1] * len,
+                                               m_hit.point[2] + m_hit.normal[2] * len};
+                        m_hit_from = screen_of(view, m_hit.point);
+                        m_hit_to = screen_of(view, tip);
+                    }
+                }
                 {
                     std::lock_guard guard(g_lock);
                     const bool brush = s.pick && !busy && !m_swallow && !in.left_shift;
@@ -880,9 +905,16 @@ namespace uuepbs::overlay
                     {
                         const auto hit = mesh::brush(m_screen, m_visible_mask, g_input.x, g_input.y, s.brush);
                         g_selected.resize(n, 0);
-                        for (uint32_t v : hit)
+                        if (m_topo && m_topo->vertex_count() == n)
                         {
-                            g_selected[v] = g_input.add ? 1 : 0;
+                            m_topo->spread(hit, g_input.add ? 1 : 0, g_selected); // a split point is selected whole
+                        }
+                        else
+                        {
+                            for (uint32_t v : hit)
+                            {
+                                g_selected[v] = g_input.add ? 1 : 0;
+                            }
                         }
                     }
                     if (s.pick && g_input.wheel != 0.0f)
@@ -928,7 +960,13 @@ namespace uuepbs::overlay
             {
                 g_status.mesh_path = m_mesh_path;
                 g_status.live_ok = false;
-                if (!m_edit)
+                g_status.nanite = m_nanite;
+                g_status.welded = m_topo ? m_topo->welded_groups() : 0;
+                if (m_nanite)
+                {
+                    g_status.live_state = "sculpting is off: Nanite draws this mesh, so changes to it cannot show (it comes back when Nanite is off)";
+                }
+                else if (!m_edit)
                 {
                     g_status.live_state.clear();
                 }
@@ -997,6 +1035,7 @@ namespace uuepbs::overlay
                 }
                 m_sculpt = nullptr;
                 m_edit = nullptr;
+                m_topo = nullptr;
                 m_drag = Drag::None;
                 m_rig = sample.component;
                 m_mesh = sample.mesh;
@@ -1074,6 +1113,18 @@ namespace uuepbs::overlay
                     e->failed.clear();
                     m_edit = e;
                     m_sculpt = &e->sculpt;
+                    if (e->topo.vertex_count() != m_lod.vertex_count())
+                    {
+                        // welds and neighbours from the mesh as read (its rest), once per mesh
+                        const auto t1 = Clock::now();
+                        e->topo.build(e->sculpt.rest(), m_lod.indices);
+                        const double topo_ms = std::chrono::duration<double, std::milli>(Clock::now() - t1).count();
+                        char line[160];
+                        std::snprintf(line, sizeof(line), "sculptor: %zu points (%zu of them split over several vertices), %zu triangles, in %.0f ms",
+                                      e->topo.group_count(), e->topo.welded_groups(), e->topo.triangle_count(), topo_ms);
+                        log(line);
+                    }
+                    m_topo = &e->topo;
                     m_lod.positions = m_sculpt->positions();
                     m_gpu_dirty = true;
                     m_lod_index = r.lod_index;
@@ -1162,6 +1213,12 @@ namespace uuepbs::overlay
                         m_canvas.blend(x, wh - 1, 0x80FF8C1Au);
                     }
                 }
+                if (s.pick && m_drag == Drag::None && m_hit.ok && m_hit_from.depth >= 1.0f && m_hit_to.depth >= 1.0f)
+                {
+                    // the surface normal under the cursor (where a brush would paint)
+                    m_canvas.line(m_hit_from.x - ox, m_hit_from.y - oy, m_hit_to.x - ox, m_hit_to.y - oy, 0xE64FD1E0u);
+                    m_canvas.dot(m_hit_from.x - ox, m_hit_from.y - oy, 2, 0xE64FD1E0u);
+                }
                 if (m_drag != Drag::None && m_pivot_screen.depth >= 1.0f)
                 {
                     // the transform: the pivot, the axis it is held to, and (rotate / scale) a line to the mouse
@@ -1240,6 +1297,7 @@ namespace uuepbs::overlay
             struct MeshEdit
             {
                 mesh::Sculpt sculpt;
+                mesh::Topology topo;       // welds, neighbours (from the mesh as read)
                 std::vector<float> on_gpu; // what the game's position buffer holds now
                 uintptr_t rhi{};           // that buffer (RHI object) and its size
                 uint32_t bytes{};
@@ -1251,6 +1309,10 @@ namespace uuepbs::overlay
             std::map<uint32_t, MeshEdit> m_edits; // by the mesh's positions_crc as read first
             MeshEdit* m_edit{};
             mesh::Sculpt* m_sculpt{};               // the shown mesh's (m_edit->sculpt)
+            const mesh::Topology* m_topo{};         // ... and its topology (m_edit->topo)
+            bool m_nanite{};                        // Nanite draws the mesh: nothing is sculpted or written
+            mesh::SurfaceHit m_hit;                 // the surface under the cursor this frame
+            mesh::Screen m_hit_from, m_hit_to;      // its normal on screen
             gpu::Readback m_writer;                 // writes into the game's buffers (keeps its queue)
             bool m_gpu_dirty{};
             bool m_last_live{true};
@@ -1282,10 +1344,10 @@ namespace uuepbs::overlay
             }
 
             // The sculpt into the game's own position buffer (Settings::live; off puts the mesh back as read): only
-            // the vertices from the first to the last one that differ, at most ~30 times a second.
+            // the runs of vertices that differ (one copy), ~30 times a second, ~60 while the mouse drives the mesh.
             void push_to_game(const Settings& s, bool now_or_never = false)
             {
-                if (!m_edit || !m_sculpt)
+                if (!m_edit || !m_sculpt || m_nanite)
                 {
                     return;
                 }
@@ -1305,21 +1367,14 @@ namespace uuepbs::overlay
                     return;
                 }
                 const auto now = Clock::now();
-                if (!now_or_never && now - m_last_write < std::chrono::milliseconds(30))
+                const bool editing = m_drag != Drag::None || m_sculpt->stroking();
+                if (!now_or_never && now - m_last_write < std::chrono::milliseconds(editing ? 15 : 30))
                 {
                     return; // dirty stays set: the next frame writes
                 }
-                size_t first = want.size(), last = 0;
-                for (size_t i = 0; i < want.size(); ++i)
-                {
-                    if (std::memcmp(&want[i], &e.on_gpu[i], 4) != 0)
-                    {
-                        first = std::min(first, i);
-                        last = i;
-                    }
-                }
+                const std::vector<mesh::Run> runs = mesh::changed_runs(want, e.on_gpu);
                 m_gpu_dirty = false;
-                if (first == want.size())
+                if (runs.empty())
                 {
                     return;
                 }
@@ -1329,8 +1384,12 @@ namespace uuepbs::overlay
                     log("sculptor: " + e.failed);
                     return;
                 }
-                const size_t v0 = first / 3, v1 = last / 3;
-                const uint32_t offset = static_cast<uint32_t>(v0 * 12), count = static_cast<uint32_t>((v1 - v0 + 1) * 12);
+                std::vector<gpu::Readback::Piece> pieces;
+                pieces.reserve(runs.size());
+                for (const mesh::Run& r : runs)
+                {
+                    pieces.push_back({r.first * 12u, r.count * 12u, &want[static_cast<size_t>(r.first) * 3]});
+                }
                 if (!e.said)
                 {
                     e.said = true;
@@ -1338,9 +1397,13 @@ namespace uuepbs::overlay
                 }
                 std::string why;
                 m_last_write = now;
-                if (m_writer.write(e.rhi, e.bytes, offset, &want[v0 * 3], count, why))
+                if (m_writer.write(e.rhi, e.bytes, pieces, why))
                 {
-                    std::copy(want.begin() + v0 * 3, want.begin() + (v1 + 1) * 3, e.on_gpu.begin() + v0 * 3);
+                    for (const mesh::Run& r : runs)
+                    {
+                        const size_t a = static_cast<size_t>(r.first) * 3, b = a + static_cast<size_t>(r.count) * 3;
+                        std::copy(want.begin() + a, want.begin() + b, e.on_gpu.begin() + a);
+                    }
                     e.written = true;
                 }
                 else
@@ -1393,7 +1456,7 @@ namespace uuepbs::overlay
             bool start(mesh::Sculpt::Tool tool, Drag mode, const Input& in, const mesh::View& view, const std::vector<mesh::Mat>& pose,
                        const mesh::Mat& to_world)
             {
-                const std::vector<uint32_t> verts = selection();
+                const std::vector<uint32_t> verts = m_topo ? m_topo->expand(selection()) : selection(); // a seam moves as one
                 if (verts.empty())
                 {
                     say("Select vertices first (left button in Pick mode), then move, rotate or scale them.");
@@ -1516,13 +1579,22 @@ namespace uuepbs::overlay
                 }
                 const auto held = [&](int vk) { return keys && (GetAsyncKeyState(vk) & 0x8000) != 0; };
                 const bool ctrl = held(VK_CONTROL), shift = held(VK_SHIFT), alt = held(VK_MENU);
-                if (!m_sculpt || !s.pick)
+                if (!m_sculpt || !s.pick || m_nanite)
                 {
                     if (m_sculpt && m_sculpt->active())
                     {
                         finish(false);
                     }
+                    if (m_sculpt && m_sculpt->stroking())
+                    {
+                        m_sculpt->stroke_cancel();
+                        sync();
+                    }
                     m_drag = Drag::None;
+                    if (m_nanite && s.pick && keys && (pressed['G'] || pressed['R'] || pressed['S'] || in.left_shift || in.wheel_shift != 0.0f))
+                    {
+                        say("Sculpting is off for this mesh: Nanite draws it, so changes cannot show. Turn Nanite off (r.Nanite 0) to sculpt it.");
+                    }
                     return false;
                 }
                 mesh::Sculpt& sc = *m_sculpt;
@@ -1639,6 +1711,7 @@ namespace uuepbs::overlay
                 {
                     std::lock_guard guard(g_lock);
                     s = g_settings;
+                    m_nanite = g_sample.valid && g_sample.nanite && g_sample.component == m_rig;
                 }
                 commands();
                 push_to_game(s);
@@ -1666,11 +1739,17 @@ namespace uuepbs::overlay
                         say("Show the overlay and read a mesh first.");
                         continue;
                     }
+                    if (m_nanite && p.command != SculptCommand::Delete)
+                    {
+                        say("Sculpting is off for this mesh: Nanite draws it, so changes cannot show. Turn Nanite off (r.Nanite 0) to sculpt it.");
+                        continue;
+                    }
                     mesh::Sculpt& sc = *m_sculpt;
                     if (sc.active())
                     {
                         finish(false);
                     }
+                    sc.stroke_end();
                     switch (p.command)
                     {
                     case SculptCommand::Undo:

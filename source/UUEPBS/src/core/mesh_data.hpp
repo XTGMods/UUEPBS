@@ -143,7 +143,10 @@ namespace uuepbs::mesh
 
     void project(const View& view, const std::vector<float>& world_xyz, std::vector<Screen>& out);
 
-    // Coarse CPU depth buffer (a fraction of the window size) for hiding vertices behind the body.
+    constexpr uint32_t kNoTriangle = 0xFFFFFFFFu;
+
+    // Coarse CPU depth buffer (a fraction of the window size) for hiding vertices behind the body. It also keeps
+    // which triangle is nearest in each cell, so the sculptor knows the surface under the cursor.
     class DepthBuffer
     {
       public:
@@ -151,13 +154,17 @@ namespace uuepbs::mesh
         void clear();
         void triangles(const std::vector<Screen>& pts, const std::vector<uint32_t>& indices);
         bool visible(const Screen& p) const;
+        // The nearest triangle (index / 3) at window pixel (x, y), kNoTriangle where none is.
+        uint32_t triangle_at(float x, float y) const;
         int width() const { return m_w; }
         int height() const { return m_h; }
+        float scale() const { return m_scale; }
 
       private:
         int m_w{0}, m_h{0};
         float m_scale{0.5f};
         std::vector<float> m_depth;
+        std::vector<uint32_t> m_tri;
     };
 
     // Vertices within `radius` pixels of (x, y) that pass `visible` (empty = all).

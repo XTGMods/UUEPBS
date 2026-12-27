@@ -1,0 +1,101 @@
+# Mesh overlay prototype (Morphs tab)
+
+A first step towards a runtime morph creator: read a character mesh's vertices and bone weights out of the
+running game, draw them over the character, and pick vertices by bone weight or with a brush.
+
+Status: **prototype, off by default** (`MeshOverlay = true` in `config.lua`, then restart the game).
+Built and host tested; not yet tried in a game. The first target is Stellar Blade (UE 4.26, D3D12), but
+nothing is specific to it.
+
+## How it works
+
+1. **Lua** (`Scripts/uuepbs_meshview.lua`) reports, a few times a second while the overlay is on, the picked
+   mesh component, its mesh asset, the player camera manager, and what the engine says about them
+   (`K2_GetComponentLocation/Rotation/Scale`, `GetCameraLocation/Rotation`, `GetFOVAngle`). Bridge line `mview`.
+2. **The DLL finds the mesh data** (`core/mesh_probe.cpp`). None of it is reflected and its layout differs
+   between engine versions, so nothing is read at a fixed offset. Each structure is recognised by its contents:
+   - `USkeletalMesh` → a pointer to `FSkeletalMeshRenderData` → its `LODRenderData` array (1..8 LOD pointers)
+   - in a LOD, the render sections: material, first index, triangle count, first vertex, vertex count and bone
+     map (values below the skeleton's bone count), back to back (each starts where the last ended)
+   - RHI buffer objects whose header carries the size the sections predict: `12 × vertices` (positions),
+     `3 × triangles × 2 or 4` (indices), `vertices × stride` (skin weights), `4 × vertices` (variable-influence lookup)
+   - `RefBasesInvMatrix`: bone-count 4×4 matrices whose last column is (0, 0, 0, 1)
+3. **The data is read back once** (`win/gpu_readback.cpp`). Cooked games throw away the CPU copy of their
+   vertices after uploading them, so the GPU has the only complete copy. The Direct3D resource behind each RHI
+   buffer is found without symbols (only objects whose vtable lies in `d3d11.dll` / `d3d12.dll` /
+   `D3D12Core.dll` are ever called, and only through `QueryInterface` first). Then:
+   - D3D12: our own direct queue, allocator, command list and fence on the game's device; one
+     `CopyBufferRegion` into a readback buffer; `MakeResident` / `Evict` around it (both reference counted)
+   - D3D11: the immediate context is not thread safe, so the copy runs inside `ID3D11Multithread`'s lock
+   - a CPU copy is used instead when the mesh keeps one (`bAllowCPUAccess`)
+4. **Every candidate is checked** before it is used: positions must look like a body, every index must stay in
+   its section, every vertex's influences must sum to 255 (or 65535), point into its section's bone map and not
+   name a bone twice. The skin weight format (8 or 16 bit indices and weights, 1..12 influences, or variable
+   influences) is worked out from the data the same way, so no engine version is assumed.
+5. **Every frame** (`win/mesh_overlay.cpp`, own thread, 30 fps by default) the overlay reads the live
+   component-space pose (the same buffer the pose hook edits, so slider edits show), `ComponentToWorld` and the
+   camera's POV natively (found once by matching Lua's numbers), skins the mesh on the CPU (linear blend, like
+   the engine), projects it with the game's camera, hides the far side with a small CPU depth buffer built
+   from the mesh's own triangles, and draws points or a wireframe, a bone's weights as a blue→red heat map, the
+   selection, and the brush.
+6. **The Morphs tab** (`ui/morphs_view.cpp`) has the controls: show, which mesh, points or wireframe, hide the
+   back, opacity, LOD, the bone whose weights are shown, "select every vertex weighted at least X to this bone",
+   pick mode (left button adds, right button removes, wheel sizes the brush), clear / invert, what the selection
+   is weighted to, and export of the selected vertex indices (`UUEPBS Presets\_mesh_selections\`).
+
+Console: `ubs mesh [on|off|read|pick|points|wire|lod <n>|bone <name>]`. What the finder saw goes to
+`native\UUEPBS.log` ("mesh overlay: reading ...") and to the tab's "What was found in the game's memory".
+
+## DLSS, FSR, XeSS and frame generation
+
+The overlay is **not drawn into the game's frames**. It is a separate layered, click-through, top-most window
+over the game's client area, filled on the CPU and handed to the desktop compositor with `UpdateLayeredWindow`
+(the same approach as the slider window's CPU renderer). It has no Direct3D device or swap chain of its own,
+and nothing hooks `Present`.
+
+| Concern | What happens |
+|---|---|
+| DLSS / FSR / XeSS upscaling | No conflict. Projection uses the output window size and the game thread's camera; the internal render scale does not matter. The camera POV has no TAA / upscaler jitter (that is added later, in the renderer), so the overlay does not shimmer. |
+| NVIDIA DLSS frame generation (Streamline), AMD FSR 3/4 frame generation, AFMF, Lossless Scaling | No conflict with their swap chain proxies: we never touch the game's swap chain or queues. The interpolated frames are not in our window, and our window is not interpolated. |
+| Latency with frame generation | The game thread is 1 to 3 frames ahead of what is on screen, and frame generation adds about one more real frame. While the camera or the character moves, the overlay **leads** the image a little; when they stand still (as when picking) it matches. |
+| Independent flip / overlays | While the overlay is visible, Windows has to compose it over the game, so a borderless game can drop out of independent flip (as with any overlay, such as Discord or the Xbox Game Bar). That can add a frame of latency and, with frame generation, occasionally uneven pacing. It only happens while the overlay is shown. |
+| Exclusive fullscreen (D3D11 games) | A top-most window over exclusive fullscreen is hidden or forces a mode switch. Use borderless or windowed. D3D12 games have no real exclusive mode. |
+| ReShade, RTSS, Steam overlay, OptiScaler | They hook swap chains; the overlay has none, so they neither draw onto it nor see it. |
+| The one-time GPU readback | Runs on its own D3D12 queue (Streamline and FSR only proxy the game's present queue). The source buffers are static (not written after loading) and are read in a read state, so the copy does not race the game. With D3D11, the copy takes the context lock for a moment (a single hitch when you press Read mesh). |
+| Reflex / Anti-Lag 2 | Not affected: no Present or input hooks. |
+
+Known risks of the readback, for testing:
+
+- **D3D12 resource state**: the copy assumes the static vertex buffers sit in a read state that includes
+  `COPY_SOURCE` (UE keeps static buffers in `GENERIC_READ` or similar). The D3D12 debug layer would complain if
+  not; real drivers read buffers in any read state. If a game crashes on "Read mesh", this is the first suspect.
+- **D3D11**: multithread protection is switched on for the context if the game had it off, and stays on (a
+  small per-call cost for the rest of the session).
+- **Vulkan games** are not supported (positions come only from a CPU copy, if the mesh keeps one).
+
+## Known limits of the prototype
+
+- Morph targets (and cloth, and anything the game does in a mesh deformer) are not applied to the drawn
+  vertices: the overlay shows the skinned base mesh. Weights and picking are unaffected.
+- Only the picked mesh hides itself. Hair, clothes on other meshes and the scene do not hide its vertices.
+- The game's FOV is taken as horizontal (UE's default, "maintain X FOV"). A game that keeps the vertical FOV,
+  or letterboxes, will draw the overlay a bit too wide or tall.
+- The LOD read is the first resident one (normally LOD 0), not necessarily the one being drawn.
+
+## What to try (Stellar Blade first)
+
+1. `MeshOverlay = true` in `config.lua`, start the game, load a save.
+2. Open the window (F6), Morphs tab, tick **Show the overlay**. The state line should say *showing*, with the
+   vertex count and "from GPU (D3D12)".
+3. Pick a bone (e.g. a thigh) under **Bone weights**: the heat map should sit on that part of Eve.
+4. Pick mode on, brush over a part, check the selection table.
+5. If anything fails, send `native\UUEPBS.log` (the "mesh overlay:" lines list every offset that was found).
+
+## Next steps (not in this prototype)
+
+- Morph creation from a selection: per-vertex deltas (push along the normal, scale about the selection's
+  centre, offset), falloff from the brush, saved per mesh.
+- Applying created morphs at runtime: the engine's morph buffers are built from `UMorphTarget` data when the
+  mesh's render resources initialise; a runtime morph needs either a new `UMorphTarget` plus a render resource
+  rebuild, or writing deltas into the GPU skin cache. This is the hard part and needs its own investigation.
+- Normals (from the tangent buffer) for back-face culling and "push along the normal".

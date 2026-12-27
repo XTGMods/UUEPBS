@@ -526,11 +526,49 @@ int main(int argc, char** argv)
         std::printf("  FAIL: portrait file key\n");
     }
 
+    // Mesh overlay prototype (Morphs tab): an overlay showing Roku's body with a brushed selection.
+    struct FakeOverlay final : overlay::Control
+    {
+        overlay::Settings s{true, overlay::DrawMode::Points, true, 3, 36.0f, true, -1, 30, 0.85f};
+        overlay::Settings settings() override { return s; }
+        void set_settings(const overlay::Settings& n) override { s = n; }
+        overlay::Status status() override
+        {
+            overlay::Status st;
+            st.state = "showing";
+            st.source = "GPU (D3D12)";
+            st.rig = 0x1A2B3C;
+            st.rig_label = "Roku v3 / CharacterMesh0";
+            st.vertices = 48213;
+            st.visible = 21877;
+            st.triangles = 81920;
+            st.lod = 0;
+            st.lod_count = 4;
+            st.weights = "8 influences, 8 bit bone indices, 8 bit weights";
+            st.native_camera = st.native_transform = true;
+            st.frame_ms = 4.2;
+            st.bones = {"root", "pelvis", "spine_01", "thigh_l", "calf_l", "thigh_r", "calf_r", "butt_l"};
+            st.selected = 1312;
+            st.selection = {{3, 902.4, 1201}, {7, 288.1, 640}, {1, 121.5, 410}};
+            st.report = "render data at mesh+0x2F0 -> +0x0: 4 LOD(s)\nRefBasesInvMatrix at mesh+0x3A0 (float)\nLOD 0 at 0x2B4C1D00000\n"
+                        "  positions: LOD+0x90 (GPU)\n  skin weights: LOD+0x210, 385704 bytes\n  indices: LOD+0x20->+0x18, 32 bit";
+            return st;
+        }
+        std::vector<overlay::RigChoice> rigs() override { return {{0x1A2B3C, "Roku v3 / CharacterMesh0", "player", true, {}, {}, {}}}; }
+        void choose_rig(uintptr_t) override {}
+        void reload() override {}
+        void clear_selection() override {}
+        void invert_selection() override {}
+        void select_weighted(int, float) override {}
+        std::string export_selection() override { return {}; }
+    } mesh_overlay;
+
     FakeHost host;
     FakeTargets targets;
     ui::PanelView view;
     view.configure(&shelf, &host, &targets, "v2.4.0", true);
     view.set_costumes(&costumes);
+    view.set_mesh_overlay(&mesh_overlay);
     view.refresh_presets();
     view.set_message("Loaded 'Curvy' (7 bone(s), 4 morph(s))");
     view.pick_preset("Curvy");
@@ -558,6 +596,7 @@ int main(int argc, char** argv)
                           {ui::PanelView::Tab::Presets, -1, "preview_presets_list.ppm", false, 1},
                           {ui::PanelView::Tab::Presets, -1, "preview_presets_search.ppm", false, 2},
                           {ui::PanelView::Tab::Status, -1, "preview_status.ppm"},
+                          {ui::PanelView::Tab::Morphs, -1, "preview_mesh_overlay.ppm"},
                           {ui::PanelView::Tab::Simplified, -1, "preview_chooser.ppm", true}};
 
     ui::SoftRenderer soft;

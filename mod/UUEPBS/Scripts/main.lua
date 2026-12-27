@@ -2935,6 +2935,8 @@ local function build_state()
         -- the window's "Jiggle physics" choice and what it did (uuepbs_physics.lua)
         "physics_ui=" .. (late.physics and late.physics.mode() or ""),
         "physics_info=" .. clean(late.physics and late.physics.summary() or ""),
+        -- mesh overlay prototype (Morphs tab, uuepbs_meshview.lua); the DLL decides when its window starts
+        "mesh_overlay=" .. (late.meshview and "1" or "0"),
     }, "\t"))
     add("scan\t" .. scanCount)
     -- engine names go last on each line (older DLLs ignore the extra field)
@@ -2969,6 +2971,9 @@ local function build_state()
     end
     if late.hands then
         add(late.hands.report())
+    end
+    if late.meshview and late.meshview.line() then
+        add(late.meshview.line())
     end
     for _, c in ipairs(pendingCommands) do
         add("cmd\t" .. c.id .. "\t" .. clean(c.verb) .. "\t" .. clean(c.arg))
@@ -3026,6 +3031,7 @@ local function read_dll_state()
     local scaledNow = {} -- characters whose sliders scale bones ("scaled" lines)
     local cams = {} -- Character Scale > Camera, actor key -> fields (uuepbs_camera.lua)
     local heights = {} -- Character Scale > Height (!= 1), actor key -> text (uuepbs_collision.lua)
+    local mview = nil -- mesh overlay prototype: the component the DLL wants reported (uuepbs_meshview.lua)
     local dllSession = text:match("^UBS1 (%S+)")
     if dllSession ~= seen.session then
         -- New DLL session: take its counters as the baseline.
@@ -3141,6 +3147,8 @@ local function read_dll_state()
             if a ~= "" then
                 heights[a] = b
             end
+        elseif kind == "mview" then
+            mview = a
         elseif kind == "keep" then
             if a ~= "" and not keep[a] then
                 keep[a] = b
@@ -3176,6 +3184,9 @@ local function read_dll_state()
     end
     if late.collision then
         late.collision.want(heights)
+    end
+    if late.meshview then
+        late.meshview.want(mview)
     end
     if sawMorphs then
         morphWanted = wanted
@@ -3492,6 +3503,36 @@ if Config.CostumePresets ~= false then
     end
 end
 
+-- Mesh overlay prototype (uuepbs_meshview.lua): while the DLL's Morphs tab shows the overlay, the picked mesh
+-- component and the player camera are reported to it. Off unless MeshOverlay = true. Kept in `late` (local limit).
+if Config.MeshOverlay == true then
+    local okV, mod = pcall(require, "uuepbs_meshview")
+    if okV and type(mod) == "table" then
+        late.meshview = mod
+        mod.setup({
+            say = say,
+            address_num = address_num,
+            controller = function()
+                return player_controller()
+            end,
+            mesh_addr = function(comp)
+                local m = mesh_asset(comp)
+                return m and address_num(m) or 0
+            end,
+            find_comp = function(addr)
+                for _, r in ipairs(rigs) do
+                    if r.comp and alive(r.comp) and address_num(r.comp) == addr then
+                        return r.comp
+                    end
+                end
+                return nil
+            end,
+        })
+    else
+        say("mesh overlay off: %s", tostring(mod))
+    end
+end
+
 -- Scene copies (uuepbs_copies.lua): the edited character as cutscenes and menu previews show it
 -- (their own actors with the same mesh assets) gets the same sliders. Kept in `late` (local limit).
 if Config.SceneCopies ~= false then
@@ -3796,6 +3837,23 @@ if late.camera then
     end)
 end
 
+if late.meshview then
+    every(math.max(50, tonumber(Config.MeshOverlayPollMs) or 250), function()
+        if not late.meshview.active() then
+            return
+        end
+        local ok, err = pcall(function()
+            if late.meshview.sample() then
+                stateDirty = true
+                write_state()
+            end
+        end)
+        if not ok then
+            say("mesh overlay: %s", tostring(err))
+        end
+    end)
+end
+
 if late.collision then
     every(math.max(16, tonumber(Config.CollisionPollMs) or 50), function()
         if late.collision.busy() then
@@ -3899,7 +3957,7 @@ local function rest_of(params, first)
     return table.concat(parts, " ")
 end
 
-local usage = "uuepbs (or ubs) ui | status | rescan | copies | camera | collision [on|off] | hands | list | load <name> | next | prev | save <name> | on | off | compare [on|off] | reset [all] | diag | skin [name] | morph <name> [weight] | ground [on|off|<extra cm>] | physics [follow|off|keep] | costume [link <preset> | unlink | autoload on|off | persistent on|off]"
+local usage = "uuepbs (or ubs) ui | status | rescan | copies | camera | collision [on|off] | hands | list | load <name> | next | prev | save <name> | on | off | compare [on|off] | reset [all] | diag | skin [name] | morph <name> [weight] | ground [on|off|<extra cm>] | physics [follow|off|keep] | costume [link <preset> | unlink | autoload on|off | persistent on|off] | mesh [on|off|read|pick|points|wire|lod <n>|bone <name>]"
 
 local function console(_, params, out)
     local verb = string.lower(params[1] or "")
@@ -3966,7 +4024,7 @@ local function console(_, params, out)
             late.set_collision(arg == "on")
         end
         reply(string.format("collision follows height: %s\n%s", late.collisionWanted and "on" or "off", late.collision.status()))
-    elseif verb == "load" or verb == "save" or verb == "skin" or verb == "morph" or verb == "reset" or verb == "compare" or verb == "costume" then
+    elseif verb == "load" or verb == "save" or verb == "skin" or verb == "morph" or verb == "reset" or verb == "compare" or verb == "costume" or verb == "mesh" then
         send_command(verb, rest_of(params, 2), true)
     elseif verb == "ground" then
         -- ubs ground [on | off | <extra cm>]

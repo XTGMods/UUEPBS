@@ -55,6 +55,8 @@ add_library(UUEPBS SHARED
     src/core/costume_presets.cpp
     src/core/history.cpp
     src/core/looks.cpp
+    src/core/mesh_data.cpp
+    src/core/mesh_probe.cpp
     src/core/bridge.cpp
     src/core/mirror.cpp
     src/core/morph_sort.cpp
@@ -72,10 +74,13 @@ add_library(UUEPBS SHARED
     src/core/symmetry.cpp
     src/ui/image_decode.cpp
     src/ui/looks_view.cpp
+    src/ui/morphs_view.cpp
     src/ui/panel_view.cpp
     src/ui/portraits.cpp
     src/ui/skin.cpp
     src/ui/soft_raster.cpp
+    src/win/gpu_readback.cpp
+    src/win/mesh_overlay.cpp
     src/win/pose_hook.cpp
     src/win/slider_window.cpp)
 

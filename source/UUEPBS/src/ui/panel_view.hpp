@@ -12,6 +12,7 @@
 #include "../core/changes.hpp"
 #include "../core/costume_presets.hpp"
 #include "../core/history.hpp"
+#include "../core/mesh_view.hpp"
 #include "../core/morphs.hpp"
 #include "../core/preset_library.hpp"
 #include "../core/presets.hpp"
@@ -125,6 +126,8 @@ namespace uuepbs::ui
         void configure(const PresetShelf* shelf, PanelHost* host, TargetSource* targets, std::string version, bool topmost);
         // Per-costume presets (Presets tab > This costume); nullptr = the section is not shown.
         void set_costumes(CostumePresets* costumes) { m_costumes = costumes; }
+        // Mesh overlay prototype (Morphs tab, morphs_view.cpp); nullptr = the tab is not shown.
+        void set_mesh_overlay(overlay::Control* control) { m_mesh_overlay = control; }
         // Applies the active skin's colours and sizes (the built-in look without a skin).
         static void apply_theme(float dpi);
 
@@ -136,6 +139,7 @@ namespace uuepbs::ui
             Status,
             Scale, // Character Scale (2.8), drawn after Body
             Looks, // skin and hair (looks_view.cpp), drawn after Character Scale
+            Morphs, // mesh overlay prototype (morphs_view.cpp), drawn after Presets
         };
         enum class Detail
         {
@@ -250,6 +254,7 @@ namespace uuepbs::ui
         static std::string portrait_stem(const std::string& key, const std::string& identity, const std::string& label, const std::string& engine);
         // Looks tab (looks_view.cpp): skin and hair recoloured through the outfit's own materials.
         void draw_looks();
+        void draw_morphs(); // Morphs tab (morphs_view.cpp)
         void draw_looks_rail(float width);
         void draw_looks_category(const char* category);
         void draw_detailed();
@@ -373,6 +378,9 @@ namespace uuepbs::ui
 
         // per-costume presets
         CostumePresets* m_costumes{};
+        overlay::Control* m_mesh_overlay{};
+        char m_mesh_bone_filter[64]{};
+        float m_mesh_threshold{0.5f};
         std::vector<CostumePresets::Link> m_costume_links{};
         Clock::time_point m_costume_time{};
 

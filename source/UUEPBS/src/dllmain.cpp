@@ -24,6 +24,8 @@
 #include "core/hand_settings.hpp"
 #include "core/registry.hpp"
 #include "ui/panel_view.hpp"
+#include "win/gpu_readback.hpp"
+#include "win/mesh_overlay.hpp"
 #include "win/pose_hook.hpp"
 #include "win/slider_window.hpp"
 
@@ -959,6 +961,16 @@ namespace
             }
             sync_rigs(state);
             sync_morph_names(state);
+            if (m_mesh_overlay)
+            {
+                std::vector<uuepbs::overlay::RigChoice> choices;
+                for (const auto& r : state.rigs)
+                {
+                    choices.push_back({r.address, r.owner.empty() ? r.label : r.owner + " / " + r.label, r.actor, r.primary, r.names, r.parents, r.reference});
+                }
+                uuepbs::overlay::set_rigs(std::move(choices), state.target.key);
+                uuepbs::overlay::feed(state.mview);
+            }
 
             std::vector<uuepbs::bridge::Command> todo;
             {
@@ -1210,6 +1222,7 @@ namespace
                 m_shelf.set_folder(dir);
                 m_characters.set_folder(dir / L"_characters"); // remembered NPC sliders, one file per identity
                 m_costumes.set_presets_folder(dir);              // per-costume presets (_library\costumes.json)
+                uuepbs::overlay::set_export_folder(uuepbs::path_to_utf8(dir)); // mesh overlay selections (_mesh_selections)
                 uuepbs::CharacterNames::instance().set_file(dir / L"_characters" / uuepbs::CharacterNames::kFileName); // names given in the window
                 uuepbs::ui::portraits().set_folder(dir / L"_portraits"); // character portraits (yours, or taken by the script)
                 m_characters.set_log([](const std::string& t) { g_log.line(t); });
@@ -1271,6 +1284,14 @@ namespace
                 options.version = kVersion;
                 options.targets = this;
                 options.costumes = &m_costumes;
+                // Mesh overlay prototype (Morphs tab): MeshOverlay in config.lua, off by default.
+                m_mesh_overlay = state.setting("mesh_overlay", "0") == "1";
+                if (m_mesh_overlay)
+                {
+                    uuepbs::overlay::start([](const std::string& t) { g_log.line(t); });
+                    options.mesh_overlay = &uuepbs::overlay::control();
+                    g_log.line("mesh overlay prototype: on (Morphs tab); GPU API loaded: " + uuepbs::gpu::loaded_apis());
+                }
                 const std::string renderer = uuepbs::fold_case(state.setting("renderer", "cpu"));
                 options.cpu_renderer = renderer != "gpu" && renderer != "d3d11" && renderer != "directx";
                 const long fps = std::strtol(state.setting("fps", "30").c_str(), nullptr, 10);
@@ -1642,6 +1663,12 @@ namespace
                     m_out.heights = std::move(heights);
                     m_out_dirty = true;
                 }
+                const uintptr_t mview = m_mesh_overlay ? uuepbs::overlay::wanted_component() : 0;
+                if (mview != m_out.mview)
+                {
+                    m_out.mview = mview; // the mesh overlay wants Lua to report this component and the camera
+                    m_out_dirty = true;
+                }
                 if (!m_out_dirty && Clock::now() - m_last_publish < std::chrono::seconds(5))
                 {
                     return;
@@ -1806,6 +1833,14 @@ namespace
                 uuepbs::ui::post_message("All sliders reset");
                 return "all sliders of the selected character reset (ubs reset all: every character)";
             }
+            if (v == "mesh")
+            {
+                if (!m_mesh_overlay)
+                {
+                    return "the mesh overlay prototype is off (MeshOverlay = true in config.lua, then restart the game)";
+                }
+                return uuepbs::overlay::command(c.argument);
+            }
             if (v == "diag")
             {
                 return "diagnostics written to " + write_diagnostics();
@@ -1892,6 +1927,7 @@ namespace
         uuepbs::PresetCycle m_cycle; // per character: the preset the hotkeys last loaded
         bool m_retry_hook{};
         bool m_window_started{};
+        bool m_mesh_overlay{}; // MeshOverlay in config.lua (prototype); decided when the window starts
 
         fs::path m_folder, m_in, m_out_file;
         uint64_t m_in_stamp{}, m_in_size{};

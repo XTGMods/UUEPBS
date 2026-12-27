@@ -145,6 +145,20 @@ namespace uuepbs::bridge
                 state.costume.label = f.size() >= 4 ? std::string(f[3]) : std::string();
                 state.costume.meshes = f.size() >= 5 ? std::string(f[4]) : std::string();
             }
+            else if (kind == "mview" && f.size() >= 11)
+            {
+                MeshViewSample& m = state.mview;
+                m.component = static_cast<uintptr_t>(to_uint(f[1], 16));
+                m.mesh = static_cast<uintptr_t>(to_uint(f[2], 16));
+                m.camera = static_cast<uintptr_t>(to_uint(f[3], 16));
+                const auto three = [](std::string_view text, double out[3]) {
+                    const std::string t(text);
+                    return std::sscanf(t.c_str(), "%lf %lf %lf", &out[0], &out[1], &out[2]) == 3;
+                };
+                const std::string fov(f[10]);
+                m.valid = m.component != 0 && three(f[4], m.location) && three(f[5], m.rotation) && three(f[6], m.scale) &&
+                          three(f[7], m.camera_location) && three(f[8], m.camera_rotation) && std::sscanf(fov.c_str(), "%lf", &m.fov) == 1;
+            }
             else if (kind == "gone" && f.size() >= 2 && !f[1].empty())
             {
                 state.gone.emplace_back(f[1]);
@@ -335,6 +349,12 @@ namespace uuepbs::bridge
             char buf[32];
             std::snprintf(buf, sizeof(buf), "%.4f", height);
             out += "height\t" + clean_field(key) + "\t" + buf + "\n";
+        }
+        if (s.mview)
+        {
+            char buf[32];
+            std::snprintf(buf, sizeof(buf), "%llX", static_cast<unsigned long long>(s.mview));
+            out += std::string("mview\t") + buf + "\n";
         }
         out += "morph\t" + std::to_string(s.morph_revision) + "\n";
         for (const DllState::Morph& m : s.morphs)

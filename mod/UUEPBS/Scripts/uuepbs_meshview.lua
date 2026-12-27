@@ -1,0 +1,91 @@
+-- UUEPBS - mesh overlay prototype (Morphs tab): reports one mesh component and the player camera to the DLL
+--
+-- The DLL asks for a component with a bridge_out line "mview <address hex>" while its overlay is on. This
+-- module then sends, a few times a second, what the engine says about that component and the camera:
+--   mview <comp> <mesh asset> <camera manager> <x y z> <pitch yaw roll> <scale x y z> <camera x y z> <camera pitch yaw roll> <fov>
+-- The DLL looks for the same numbers in those objects' memory (ComponentToWorld, the camera cache's POV)
+-- and from then on reads them itself every frame, so these reports only need to be occasional.
+-- Nothing here runs while the overlay is off.
+local M = {}
+
+local H = {} -- helpers from main.lua: find_comp(address), mesh_addr(comp), controller(), address_num(obj), say(fmt, ...)
+local wanted = nil -- component address (number) the DLL asked for
+local lastLine = nil
+local failures = 0
+
+function M.setup(helpers)
+    H = helpers or {}
+end
+
+-- From the bridge_out "mview" line ("" or nil: the overlay is off).
+function M.want(hex)
+    local n = (hex ~= nil and hex ~= "") and tonumber(hex, 16) or nil
+    if n == 0 then
+        n = nil
+    end
+    if n ~= wanted then
+        wanted = n
+        lastLine = nil
+        failures = 0
+    end
+end
+
+function M.active()
+    return wanted ~= nil
+end
+
+local function xyz(v)
+    return tonumber(v.X) or 0, tonumber(v.Y) or 0, tonumber(v.Z) or 0
+end
+
+local function pyr(r)
+    return tonumber(r.Pitch) or 0, tonumber(r.Yaw) or 0, tonumber(r.Roll) or 0
+end
+
+-- Takes a new sample; returns true when the line changed.
+function M.sample()
+    if not wanted then
+        return false
+    end
+    local comp = H.find_comp and H.find_comp(wanted)
+    if not comp then
+        return false
+    end
+    local ok, line = pcall(function()
+        local x, y, z = xyz(comp:K2_GetComponentLocation())
+        local p, yw, r = pyr(comp:K2_GetComponentRotation())
+        local sx, sy, sz = xyz(comp:K2_GetComponentScale())
+        local mesh = H.mesh_addr and H.mesh_addr(comp) or 0
+        local pc = H.controller and H.controller()
+        local pcm = pc and pc.PlayerCameraManager
+        local pcmAddr = pcm and H.address_num and H.address_num(pcm) or 0
+        local cx, cy, cz, cp, cyw, cr, fov = 0, 0, 0, 0, 0, 0, 90
+        if pcmAddr and pcmAddr ~= 0 then
+            cx, cy, cz = xyz(pcm:GetCameraLocation())
+            cp, cyw, cr = pyr(pcm:GetCameraRotation())
+            fov = tonumber(pcm:GetFOVAngle()) or 90
+        end
+        return string.format("mview\t%X\t%X\t%X\t%.4f %.4f %.4f\t%.5f %.5f %.5f\t%.6f %.6f %.6f\t%.4f %.4f %.4f\t%.5f %.5f %.5f\t%.4f", wanted,
+            mesh or 0, pcmAddr or 0, x, y, z, p, yw, r, sx, sy, sz, cx, cy, cz, cp, cyw, cr, fov)
+    end)
+    if not ok then
+        failures = failures + 1
+        if failures == 1 and H.say then
+            H.say("mesh overlay: could not read the component or the camera: %s", tostring(line))
+        end
+        return false
+    end
+    failures = 0
+    if line ~= lastLine then
+        lastLine = line
+        return true
+    end
+    return false
+end
+
+-- The bridge_in line, nil while the overlay is off or nothing was read yet.
+function M.line()
+    return wanted and lastLine or nil
+end
+
+return M

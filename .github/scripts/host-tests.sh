@@ -23,9 +23,9 @@ end() { echo "::endgroup::"; }
 CORE=("$S"/core/*.cpp)
 IMGUI_SRC=("$IMGUI/imgui.cpp" "$IMGUI/imgui_draw.cpp" "$IMGUI/imgui_tables.cpp" "$IMGUI/imgui_widgets.cpp")
 
-for t in sculpt changes symmetry mirror preset_library costumes looks names share compare morph_sort body_editor follow camera; do
+for t in sculpt changes symmetry mirror preset_library costumes looks names share compare morph_sort body_editor follow camera mesh; do
   step "test_$t"
-  opt=""; [ "$t" = sculpt ] && opt="-O1"
+  opt=""; { [ "$t" = sculpt ] || [ "$t" = mesh ]; } && opt="-O1"
   $CXX -std=c++23 $opt -I"$S" "test_$t.cpp" "${CORE[@]}" -o "$OUT/test_$t"
   if [ "$t" = preset_library ]; then "$OUT/test_$t" "$OUT/library"; elif [ "$t" = costumes ]; then "$OUT/test_$t" "$OUT/costumes"; else "$OUT/test_$t"; fi
   end
@@ -93,7 +93,7 @@ end
 
 step "ui_preview"
 [ -f roku_ref.txt ] || { echo "roku_ref.txt missing: ui_preview would only preview the no-mesh state"; exit 1; }
-$CXX -std=c++23 -O2 -I"$S" -I"$IMGUI" ui_preview.cpp "$S/ui/panel_view.cpp" "$S/ui/looks_view.cpp" "$S/ui/portraits.cpp" \
+$CXX -std=c++23 -O2 -I"$S" -I"$IMGUI" ui_preview.cpp "$S/ui/panel_view.cpp" "$S/ui/looks_view.cpp" "$S/ui/morphs_view.cpp" "$S/ui/portraits.cpp" \
   "$S/ui/soft_raster.cpp" "$S/ui/skin.cpp" "$S/ui/image_decode.cpp" "${CORE[@]}" "${IMGUI_SRC[@]}" -o "$OUT/ui_preview"
 mkdir -p "$OUT/preview"
 cp roku_ref.txt "$OUT/preview/"

@@ -489,7 +489,7 @@ namespace uuepbs::ui
             constexpr bool kShowScaleTab = false;
             constexpr bool kShowLooksTab = false;
             // The ### ids (and icon keys) stay as before so skins and saved focus keep working.
-            // Tab order: Advanced (opens first), Body, Presets, Status.
+            // Tab order: Advanced (opens first), Body, Presets, Morphs (mesh overlay prototype, when on), Status.
             if (tab("Advanced###detailed", "detailed", Tab::Detailed))
             {
                 draw_detailed();
@@ -513,6 +513,11 @@ namespace uuepbs::ui
             if (tab("Presets###presets", "presets", Tab::Presets))
             {
                 draw_presets();
+                ImGui::EndTabItem();
+            }
+            if (m_mesh_overlay && tab("Morphs###morphs", "morphs", Tab::Morphs))
+            {
+                draw_morphs();
                 ImGui::EndTabItem();
             }
             if (tab("Status###status", "status", Tab::Status))

@@ -5,6 +5,7 @@
 #define NOMINMAX
 #include <Windows.h>
 #include <tlhelp32.h>
+#include <windowsx.h>
 #include <xinput.h>
 
 #include <atomic>
@@ -23,6 +24,10 @@ namespace uuepbs::input_block
         using PeekFn = BOOL(WINAPI*)(LPMSG, HWND, UINT, UINT, UINT);
         using GetFn = BOOL(WINAPI*)(LPMSG, HWND, UINT, UINT);
         using PadFn = DWORD(WINAPI*)(DWORD, XINPUT_STATE*);
+        using ClipFn = BOOL(WINAPI*)(const RECT*);
+        using PosFn = BOOL(WINAPI*)(int, int);
+        using CursorFn = HCURSOR(WINAPI*)(HCURSOR);
+        using ShowFn = int(WINAPI*)(BOOL);
 
         std::atomic<bool> g_on{false};
         std::atomic<HWND> g_game{nullptr};
@@ -30,6 +35,25 @@ namespace uuepbs::input_block
         std::atomic<PeekFn> g_peek_a{nullptr}, g_peek_w{nullptr};
         std::atomic<GetFn> g_get_a{nullptr}, g_get_w{nullptr};
         std::atomic<PadFn> g_pad{nullptr};
+        std::atomic<ClipFn> g_clip{nullptr};
+        std::atomic<PosFn> g_setpos{nullptr};
+        std::atomic<CursorFn> g_setcur{nullptr};
+        std::atomic<ShowFn> g_show{nullptr};
+
+        // The cursor: a UE game in "game only" input captures the mouse while its window has focus (hidden,
+        // clipped to the window, held in the middle: high precision mouse mode). While blocking, its
+        // ClipCursor / SetCursorPos / hide calls are not carried out, and what it last asked for is put
+        // back afterwards. Those calls only work on the game window's thread, so the switch happens there,
+        // the next time it pumps messages (`g_gen` counts block starts and ends).
+        std::atomic<DWORD> g_game_thread{0};
+        std::atomic<int> g_gen{0};
+        thread_local int t_gen = 0;
+        thread_local bool t_forced_show = false; // this thread's cursor was shown by us
+        std::atomic<HCURSOR> g_game_cursor{nullptr};
+        std::atomic<bool> g_game_cursor_set{false};
+        std::atomic<bool> g_game_clip_set{false};
+        RECT g_game_clip{};       // game thread only
+        bool g_game_clipped{};    // game thread only
 
         std::mutex g_install;            // set() callers
         std::set<void*> g_slots;         // import slots already pointing at a hook
@@ -50,18 +74,98 @@ namespace uuepbs::input_block
                    (k >= WM_MOUSEFIRST && k <= WM_MOUSELAST);
         }
 
+        HCURSOR cross()
+        {
+            static const HCURSOR c = LoadCursorW(nullptr, IDC_CROSS);
+            return c;
+        }
+
+        // On the game window's thread, once per block start / end: free the cursor, or give back the game's.
+        void switch_cursor()
+        {
+            const int gen = g_gen.load();
+            if (gen == t_gen || GetCurrentThreadId() != g_game_thread.load(std::memory_order_relaxed))
+            {
+                return;
+            }
+            t_gen = gen;
+            const ClipFn clip = g_clip.load();
+            const CursorFn setcur = g_setcur.load();
+            const ShowFn show = g_show.load();
+            if (g_on.load())
+            {
+                if (clip)
+                {
+                    if (!g_game_clip_set.load())
+                    {
+                        // the game clipped before the hooks went in: keep what it has, to give it back
+                        RECT now{}, desk{};
+                        GetClipCursor(&now);
+                        desk = {GetSystemMetrics(SM_XVIRTUALSCREEN), GetSystemMetrics(SM_YVIRTUALSCREEN),
+                                GetSystemMetrics(SM_XVIRTUALSCREEN) + GetSystemMetrics(SM_CXVIRTUALSCREEN),
+                                GetSystemMetrics(SM_YVIRTUALSCREEN) + GetSystemMetrics(SM_CYVIRTUALSCREEN)};
+                        g_game_clipped = !EqualRect(&now, &desk);
+                        g_game_clip = now;
+                        g_game_clip_set.store(true);
+                    }
+                    clip(nullptr);
+                }
+                if (show && !t_forced_show)
+                {
+                    int guard = 0;
+                    while (show(TRUE) < 0 && ++guard < 64)
+                    {
+                    }
+                    t_forced_show = guard > 0;
+                }
+                if (setcur)
+                {
+                    setcur(cross());
+                }
+                return;
+            }
+            // given back: what the game last asked for
+            if (clip && g_game_clip_set.load())
+            {
+                clip(g_game_clipped ? &g_game_clip : nullptr);
+            }
+            if (show && t_forced_show)
+            {
+                int guard = 0;
+                while (show(FALSE) >= 0 && ++guard < 64)
+                {
+                }
+                t_forced_show = false;
+            }
+            if (setcur && g_game_cursor_set.load())
+            {
+                setcur(g_game_cursor.load());
+            }
+        }
+
+        bool mouse_message(UINT k)
+        {
+            return k >= WM_MOUSEFIRST && k <= WM_MOUSELAST;
+        }
+
         void filter(MSG* m)
         {
+            switch_cursor();
             if (!m || !g_on.load(std::memory_order_relaxed) || !input_message(m->message) || !game_message(m))
             {
                 return;
             }
-            if (m->message == WM_MOUSEWHEEL)
+            if (const HWND sink = g_wheel.load(std::memory_order_relaxed); sink && mouse_message(m->message))
             {
-                if (const HWND sink = g_wheel.load(std::memory_order_relaxed))
+                // the game has the mouse captured (or the overlay is see-through there): the overlay gets it
+                LPARAM lp = m->lParam;
+                if (m->message != WM_MOUSEWHEEL && m->message != WM_MOUSEHWHEEL) // those carry screen positions
                 {
-                    PostMessageW(sink, WM_MOUSEWHEEL, m->wParam, m->lParam);
+                    POINT pt{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+                    MapWindowPoints(m->hwnd, sink, &pt, 1);
+                    lp = MAKELPARAM(static_cast<short>(pt.x), static_cast<short>(pt.y));
                 }
+                PostMessageW(sink, m->message, m->wParam, lp);
             }
             // the game's pump gets a message that does nothing (IGCS does the same); WM_INPUT's data is
             // released by the system with the next raw input
@@ -77,6 +181,10 @@ namespace uuepbs::input_block
             {
                 filter(m);
             }
+            else
+            {
+                switch_cursor();
+            }
             return got;
         }
 
@@ -86,6 +194,10 @@ namespace uuepbs::input_block
             if (got && (remove & PM_REMOVE))
             {
                 filter(m);
+            }
+            else
+            {
+                switch_cursor();
             }
             return got;
         }
@@ -121,6 +233,63 @@ namespace uuepbs::input_block
             return r;
         }
 
+        // Only the game window's thread is overruled (UE4SS's console, say, keeps its own cursor calls).
+        bool overrule()
+        {
+            return g_on.load(std::memory_order_relaxed) && GetCurrentThreadId() == g_game_thread.load(std::memory_order_relaxed);
+        }
+
+        BOOL WINAPI clip_cursor(const RECT* r)
+        {
+            if (GetCurrentThreadId() == g_game_thread.load(std::memory_order_relaxed))
+            {
+                g_game_clipped = r != nullptr;
+                if (r)
+                {
+                    g_game_clip = *r;
+                }
+                g_game_clip_set.store(true);
+            }
+            if (overrule())
+            {
+                return TRUE; // the cursor stays free while vertices are picked
+            }
+            return g_clip.load()(r);
+        }
+
+        BOOL WINAPI set_cursor_pos(int x, int y)
+        {
+            if (overrule())
+            {
+                return TRUE; // no pulling the cursor back to the middle
+            }
+            return g_setpos.load()(x, y);
+        }
+
+        HCURSOR WINAPI set_cursor(HCURSOR c)
+        {
+            if (GetCurrentThreadId() != g_game_thread.load(std::memory_order_relaxed))
+            {
+                return g_setcur.load()(c);
+            }
+            g_game_cursor.store(c);
+            g_game_cursor_set.store(true);
+            if (overrule() && !c)
+            {
+                c = cross(); // no hiding it either
+            }
+            return g_setcur.load()(c);
+        }
+
+        int WINAPI show_cursor(BOOL show)
+        {
+            if (overrule() && !show)
+            {
+                return -1; // "hidden", which ends UE's while (ShowCursor(false) >= 0) loop; nothing changes
+            }
+            return g_show.load()(show);
+        }
+
         // ---- import tables ---------------------------------------------------------------------------------
 
         struct Target
@@ -136,6 +305,10 @@ namespace uuepbs::input_block
             {"GetMessageA", false, reinterpret_cast<void*>(&get_a)},
             {"GetMessageW", false, reinterpret_cast<void*>(&get_w)},
             {"XInputGetState", true, reinterpret_cast<void*>(&pad)},
+            {"ClipCursor", false, reinterpret_cast<void*>(&clip_cursor)},
+            {"SetCursorPos", false, reinterpret_cast<void*>(&set_cursor_pos)},
+            {"SetCursor", false, reinterpret_cast<void*>(&set_cursor)},
+            {"ShowCursor", false, reinterpret_cast<void*>(&show_cursor)},
         };
 
         bool same_text(const char* a, const char* b)
@@ -192,6 +365,10 @@ namespace uuepbs::input_block
             else if (t.hook == reinterpret_cast<void*>(&peek_w)) keep(g_peek_w);
             else if (t.hook == reinterpret_cast<void*>(&get_a)) keep(g_get_a);
             else if (t.hook == reinterpret_cast<void*>(&get_w)) keep(g_get_w);
+            else if (t.hook == reinterpret_cast<void*>(&clip_cursor)) keep(g_clip);
+            else if (t.hook == reinterpret_cast<void*>(&set_cursor_pos)) keep(g_setpos);
+            else if (t.hook == reinterpret_cast<void*>(&set_cursor)) keep(g_setcur);
+            else if (t.hook == reinterpret_cast<void*>(&show_cursor)) keep(g_show);
             else keep(g_pad);
             return true;
         }
@@ -371,13 +548,22 @@ namespace uuepbs::input_block
         {
             g_game.store(static_cast<HWND>(game));
             g_wheel.store(static_cast<HWND>(wheel));
+            g_game_thread.store(GetWindowThreadProcessId(static_cast<HWND>(game), nullptr));
             if (!g_on.load())
             {
                 std::lock_guard guard(g_install);
                 install(); // first time: the hooks; later: modules loaded since then
             }
         }
-        g_on.store(on && !g_slots.empty());
+        const bool now = on && !g_slots.empty();
+        if (g_on.exchange(now) != now)
+        {
+            g_gen.fetch_add(1); // the game's thread frees or gives back the cursor when it next pumps messages
+            if (const HWND g = g_game.load())
+            {
+                PostMessageW(g, WM_NULL, 0, 0); // ... which this makes soon
+            }
+        }
     }
 
     bool active()

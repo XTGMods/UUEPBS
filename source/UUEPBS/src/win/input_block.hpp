@@ -6,7 +6,10 @@
 // raw input (WM_INPUT) message for the game window becomes WM_NULL before the game sees it, so no input
 // system (legacy, Enhanced Input, CommonUI, a game's own) gets it. XInputGetState hands back a pad with
 // nothing pressed. Alt combinations (WM_SYS*) and every other window (this DLL's windows, UE4SS's console)
-// are left alone.
+// are left alone. The game window's mouse messages go to the overlay instead (the game may have the mouse
+// captured), and the cursor stays free: the game's ClipCursor / SetCursorPos / ShowCursor(FALSE) /
+// SetCursor(NULL) calls are not carried out while blocking (UE's high precision mouse mode hides the cursor
+// and holds it in the middle of the window), and what it last asked for is put back afterwards.
 //
 // The import slots are swapped once, on first use, and stay swapped (like the pose hook's vtable entry, an
 // engine thread may be inside a hook at any time); with blocking off the hooks only pass the calls on.

@@ -679,6 +679,17 @@ namespace
             {
                 m_out.window_open = open;
                 m_out_dirty = true;
+                if (!open && m_mesh_overlay)
+                {
+                    // window closed: the mesh overlay goes, and with it Pick mode and its hold on the game's input
+                    uuepbs::overlay::Settings s = uuepbs::overlay::settings();
+                    if (s.shown || s.pick)
+                    {
+                        s.shown = false;
+                        s.pick = false;
+                        uuepbs::overlay::set_settings(s);
+                    }
+                }
             }
         }
 

@@ -83,7 +83,15 @@ pump. `win/input_block.cpp` swaps `PeekMessageA/W`, `GetMessageA/W` and `XInputG
 - a keyboard, client-area mouse or raw input (`WM_INPUT`) message addressed to the game window (or a child of
   it) becomes `WM_NULL` before the game's pump hands it on, so no input system sees it (legacy input,
   Enhanced Input, CommonUI, a game's own); the mouse wheel is passed to the overlay (brush size);
-- `XInputGetState` returns a connected pad with nothing pressed.
+- `XInputGetState` returns a connected pad with nothing pressed;
+- the cursor stays free: a UE game in "game only" input captures the mouse while its window has focus (UE's
+  high precision mouse mode: cursor hidden, clipped to the window, held in the middle). The game thread's
+  `ClipCursor`, `SetCursorPos`, `ShowCursor(FALSE)` and `SetCursor(NULL)` are not carried out meanwhile, its
+  mouse messages go to the overlay, and what it last asked for is put back when blocking ends. Without
+  this the cursor lagged (pulled back to the middle every frame) or did not move at all with the slider
+  window on another monitor (Wuchang, any UE game).
+
+Closing the slider window turns the overlay and Pick mode off, which ends the block.
 
 Left alone: `WM_SYS*` keys (Alt+Tab, Alt+F4, Alt+Enter), every other window (the slider window and the overlay
 are top-level windows with their own message loops in this DLL, the UE4SS console). Unlike a process-wide

@@ -598,6 +598,7 @@ namespace uuepbs::overlay
                     if (!step(fps))
                     {
                         hide();
+                        idle();
                         std::this_thread::sleep_for(std::chrono::milliseconds(100));
                         continue;
                     }
@@ -922,23 +923,9 @@ namespace uuepbs::overlay
                 return b;
             }
 
-            void publish(size_t n, size_t shown, bool cam, bool xf, Clock::time_point t0, const std::vector<uint8_t>& selected)
+            // The sculpt's part of the status (g_lock held): also while the overlay is off.
+            void publish_sculpt_locked()
             {
-                const double ms = std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
-                size_t count = 0;
-                for (uint8_t b : selected)
-                {
-                    count += b;
-                }
-                std::lock_guard guard(g_lock);
-                g_status.state = "showing";
-                g_status.vertices = n;
-                g_status.visible = shown;
-                g_status.native_camera = cam;
-                g_status.native_transform = xf;
-                g_status.pose_source = m_pose_source;
-                g_status.input_block = g_settings.pick && g_settings.block_input ? input_block::describe() : std::string();
-                g_status.frame_ms = g_status.frame_ms * 0.9 + ms * 0.1;
                 g_status.mesh_path = m_mesh_path;
                 g_status.live_ok = false;
                 if (!m_edit)
@@ -974,6 +961,26 @@ namespace uuepbs::overlay
                     g_status.undo_steps = m_sculpt->undo_steps();
                     g_status.redo_steps = m_sculpt->redo_steps();
                 }
+            }
+
+            void publish(size_t n, size_t shown, bool cam, bool xf, Clock::time_point t0, const std::vector<uint8_t>& selected)
+            {
+                const double ms = std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
+                size_t count = 0;
+                for (uint8_t b : selected)
+                {
+                    count += b;
+                }
+                std::lock_guard guard(g_lock);
+                g_status.state = "showing";
+                g_status.vertices = n;
+                g_status.visible = shown;
+                g_status.native_camera = cam;
+                g_status.native_transform = xf;
+                g_status.pose_source = m_pose_source;
+                g_status.input_block = g_settings.pick && g_settings.block_input ? input_block::describe() : std::string();
+                g_status.frame_ms = g_status.frame_ms * 0.9 + ms * 0.1;
+                publish_sculpt_locked();
                 if (count != g_status.selected || (count && ++m_share_tick % 15 == 0))
                 {
                     g_status.selection = mesh::selection_bones(g_lod, selected);
@@ -1622,6 +1629,21 @@ namespace uuepbs::overlay
                     finish(false);
                 }
                 return m_drag != Drag::None || m_swallow;
+            }
+
+            // With the overlay off (or waiting): the sculpt still takes the window's buttons (reset, undo, redo,
+            // load / save a morph, Show it on the game's mesh) and goes onto the game's mesh; it needs a mesh read once.
+            void idle()
+            {
+                Settings s;
+                {
+                    std::lock_guard guard(g_lock);
+                    s = g_settings;
+                }
+                commands();
+                push_to_game(s);
+                std::lock_guard guard(g_lock);
+                publish_sculpt_locked();
             }
 
             // What the window asked for (undo buttons, save / load / delete a morph).

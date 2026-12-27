@@ -126,6 +126,8 @@ In Pick mode, with the mouse over the game:
   UUEPBS window is open, and not while one of its text fields has the keyboard. On the sculptor tab Ctrl+Z
   undoes the sculpt; on the other tabs it still undoes slider edits (that undo existed already).
 - Each mesh keeps its sculpt while the game runs (by its positions: switching meshes and back keeps it).
+- Reset sculpt, Undo / Redo, Load / Save and the game's-mesh toggle also work with the overlay off (for the
+  mesh read last); only the mouse and key tools need the overlay and Pick mode.
 - **Show it on the game's mesh** (on by default, experimental): the sculpted positions are written into the
   mesh's own GPU position buffer, the one they were read from, so the game draws, animates and shadows the
   sculpt (GPU skinning and the skin cache both read that buffer; morph targets still go on top). Only the

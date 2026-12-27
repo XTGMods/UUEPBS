@@ -24,6 +24,8 @@
 #include "core/hand_settings.hpp"
 #include "core/registry.hpp"
 #include "ui/panel_view.hpp"
+#include "win/gpu_readback.hpp"
+#include "win/mesh_overlay.hpp"
 #include "win/pose_hook.hpp"
 #include "win/slider_window.hpp"
 
@@ -677,6 +679,17 @@ namespace
             {
                 m_out.window_open = open;
                 m_out_dirty = true;
+                if (!open && m_mesh_overlay)
+                {
+                    // window closed: the mesh overlay goes, and with it Pick mode and its hold on the game's input
+                    uuepbs::overlay::Settings s = uuepbs::overlay::settings();
+                    if (s.shown || s.pick)
+                    {
+                        s.shown = false;
+                        s.pick = false;
+                        uuepbs::overlay::set_settings(s);
+                    }
+                }
             }
         }
 
@@ -959,6 +972,21 @@ namespace
             }
             sync_rigs(state);
             sync_morph_names(state);
+            if (m_mesh_overlay)
+            {
+                std::vector<uuepbs::overlay::RigChoice> choices;
+                for (const auto& r : state.rigs)
+                {
+                    choices.push_back({r.address, r.owner.empty() ? r.label : r.owner + " / " + r.label, r.actor, r.primary, false, r.names, r.parents, r.reference});
+                }
+                for (const auto& r : state.views)
+                {
+                    // costume pieces on other skeletons: shown by the overlay, never edited
+                    choices.push_back({r.address, (r.owner.empty() ? r.label : r.owner + " / " + r.label) + " (view only)", r.actor, false, true, r.names, r.parents, {}});
+                }
+                uuepbs::overlay::set_rigs(std::move(choices), state.target.key);
+                uuepbs::overlay::feed(state.mview);
+            }
 
             std::vector<uuepbs::bridge::Command> todo;
             {
@@ -1210,6 +1238,7 @@ namespace
                 m_shelf.set_folder(dir);
                 m_characters.set_folder(dir / L"_characters"); // remembered NPC sliders, one file per identity
                 m_costumes.set_presets_folder(dir);              // per-costume presets (_library\costumes.json)
+                uuepbs::overlay::set_export_folder(uuepbs::path_to_utf8(dir)); // mesh overlay selections (_mesh_selections)
                 uuepbs::CharacterNames::instance().set_file(dir / L"_characters" / uuepbs::CharacterNames::kFileName); // names given in the window
                 uuepbs::ui::portraits().set_folder(dir / L"_portraits"); // character portraits (yours, or taken by the script)
                 m_characters.set_log([](const std::string& t) { g_log.line(t); });
@@ -1271,6 +1300,15 @@ namespace
                 options.version = kVersion;
                 options.targets = this;
                 options.costumes = &m_costumes;
+                // Mesh overlay prototype (Morphs tab): MeshOverlay in config.lua, off by default.
+                m_mesh_overlay = state.setting("mesh_overlay", "0") == "1";
+                if (m_mesh_overlay)
+                {
+                    uuepbs::overlay::start([](const std::string& t) { g_log.line(t); });
+                    uuepbs::overlay::set_morph_store(morph_store());
+                    options.mesh_overlay = &uuepbs::overlay::control();
+                    g_log.line("mesh overlay prototype: on (Morphs tab); GPU API loaded: " + uuepbs::gpu::loaded_apis());
+                }
                 const std::string renderer = uuepbs::fold_case(state.setting("renderer", "cpu"));
                 options.cpu_renderer = renderer != "gpu" && renderer != "d3d11" && renderer != "directx";
                 const long fps = std::strtol(state.setting("fps", "30").c_str(), nullptr, 10);
@@ -1642,6 +1680,12 @@ namespace
                     m_out.heights = std::move(heights);
                     m_out_dirty = true;
                 }
+                const uintptr_t mview = m_mesh_overlay ? uuepbs::overlay::wanted_component() : 0;
+                if (mview != m_out.mview)
+                {
+                    m_out.mview = mview; // the mesh overlay wants Lua to report this component and the camera
+                    m_out_dirty = true;
+                }
                 if (!m_out_dirty && Clock::now() - m_last_publish < std::chrono::seconds(5))
                 {
                     return;
@@ -1806,6 +1850,14 @@ namespace
                 uuepbs::ui::post_message("All sliders reset");
                 return "all sliders of the selected character reset (ubs reset all: every character)";
             }
+            if (v == "mesh")
+            {
+                if (!m_mesh_overlay)
+                {
+                    return "the mesh overlay prototype is off (MeshOverlay = true in config.lua, then restart the game)";
+                }
+                return uuepbs::overlay::command(c.argument);
+            }
             if (v == "diag")
             {
                 return "diagnostics written to " + write_diagnostics();
@@ -1892,6 +1944,7 @@ namespace
         uuepbs::PresetCycle m_cycle; // per character: the preset the hotkeys last loaded
         bool m_retry_hook{};
         bool m_window_started{};
+        bool m_mesh_overlay{}; // MeshOverlay in config.lua (prototype); decided when the window starts
 
         fs::path m_folder, m_in, m_out_file;
         uint64_t m_in_stamp{}, m_in_size{};
@@ -1924,6 +1977,139 @@ namespace
 
         uuepbs::PresetShelf m_shelf;
         uuepbs::CharacterMemory m_characters; // <presets>\_characters
+        // Real-time 3D Model Sculptor: finished morphs are files under <presets>\_library\morphs\<costume key>\ and
+        // entries of the costume in costumes.json (core/costume_presets.hpp, core/morph_file.hpp).
+        uuepbs::overlay::MorphStore morph_store()
+        {
+            namespace fs = std::filesystem;
+            uuepbs::overlay::MorphStore store;
+            const auto costume = [this](std::string& why) -> std::optional<uuepbs::CostumePresets::Costume> {
+                if (!m_costumes.ready())
+                {
+                    why = "No presets folder yet: morphs are kept with the costume (per-costume presets)";
+                    return std::nullopt;
+                }
+                const auto cur = m_costumes.current();
+                if (!cur)
+                {
+                    why = "No costume seen yet (CostumePresets in config.lua; the player's meshes tell it): morphs are kept per costume";
+                }
+                return cur;
+            };
+            const auto presets = [this] { return m_costumes.file().parent_path().parent_path(); }; // <presets>\_library\costumes.json
+            store.save = [this, costume, presets](const std::string& name, const std::string& component, const uuepbs::morph::File& f,
+                                                  std::string& written) -> std::string {
+                std::string why;
+                const auto cur = costume(why);
+                if (!cur)
+                {
+                    return why;
+                }
+                if (name.empty())
+                {
+                    return "Give the morph a name first";
+                }
+                // one file per name; two names that make the same file name get a number
+                std::string stem = uuepbs::morph::file_stem(name);
+                const std::vector<uuepbs::CostumePresets::Morph> have = m_costumes.morphs_of(cur->key);
+                for (int n = 2; n < 100; ++n)
+                {
+                    const std::string rel = "_library/morphs/" + cur->key + "/" + stem + ".ubsmorph";
+                    const bool taken = std::any_of(have.begin(), have.end(), [&](const uuepbs::CostumePresets::Morph& m) {
+                        return m.file == rel && uuepbs::fold_case(m.name) != uuepbs::fold_case(name);
+                    });
+                    if (!taken)
+                    {
+                        break;
+                    }
+                    stem = uuepbs::morph::file_stem(name) + " " + std::to_string(n);
+                }
+                const std::string rel = "_library/morphs/" + cur->key + "/" + stem + ".ubsmorph";
+                const fs::path file = (presets() / uuepbs::path_from_utf8(rel)).make_preferred();
+                if (!uuepbs::morph::save(file, f, &why))
+                {
+                    return "Could not write " + uuepbs::path_to_utf8(file) + ": " + why;
+                }
+                uuepbs::CostumePresets::Morph m;
+                m.name = name;
+                m.file = rel;
+                m.mesh = f.mesh_path;
+                m.component = component;
+                m.lod = f.lod;
+                m.vertices = f.vertex_count;
+                m.positions_crc = f.positions_crc;
+                m.deltas = static_cast<uint32_t>(f.deltas.size());
+                if (!m_costumes.add_morph(*cur, m))
+                {
+                    return "Wrote the morph file but could not update " + uuepbs::path_to_utf8(m_costumes.file());
+                }
+                written = uuepbs::path_to_utf8(file);
+                g_log.line("sculptor: morph '" + name + "' (" + std::to_string(f.deltas.size()) + " vertices) saved for " + cur->label + ": " + written);
+                return {};
+            };
+            store.list = [this] {
+                std::vector<uuepbs::overlay::MorphInfo> out;
+                const auto cur = m_costumes.ready() ? m_costumes.current() : std::nullopt;
+                if (cur)
+                {
+                    for (const uuepbs::CostumePresets::Morph& m : m_costumes.morphs_of(cur->key))
+                    {
+                        out.push_back({m.name, m.mesh, m.component, m.file, m.deltas, m.lod});
+                    }
+                }
+                return out;
+            };
+            const auto find = [this, costume](const std::string& name, uuepbs::CostumePresets::Morph& out) -> std::string {
+                std::string why;
+                const auto cur = costume(why);
+                if (!cur)
+                {
+                    return why;
+                }
+                for (const uuepbs::CostumePresets::Morph& m : m_costumes.morphs_of(cur->key))
+                {
+                    if (uuepbs::fold_case(m.name) == uuepbs::fold_case(name))
+                    {
+                        out = m;
+                        return {};
+                    }
+                }
+                return "No morph '" + name + "' for " + cur->label;
+            };
+            store.load = [find, presets](const std::string& name, uuepbs::morph::File& f) -> std::string {
+                uuepbs::CostumePresets::Morph m;
+                std::string why = find(name, m);
+                if (!why.empty())
+                {
+                    return why;
+                }
+                const fs::path file = presets() / uuepbs::path_from_utf8(m.file);
+                if (!uuepbs::morph::load(file, f, &why))
+                {
+                    return "Could not read " + uuepbs::path_to_utf8(file) + ": " + why;
+                }
+                return {};
+            };
+            store.remove = [this, find, presets](const std::string& name) -> std::string {
+                uuepbs::CostumePresets::Morph m;
+                const std::string why = find(name, m);
+                if (!why.empty())
+                {
+                    return why;
+                }
+                const auto cur = m_costumes.current();
+                if (!cur || !m_costumes.remove_morph(cur->key, m.name))
+                {
+                    return "Could not update " + uuepbs::path_to_utf8(m_costumes.file());
+                }
+                std::error_code ec;
+                fs::remove(presets() / uuepbs::path_from_utf8(m.file), ec);
+                g_log.line("sculptor: morph '" + m.name + "' deleted");
+                return {};
+            };
+            return store;
+        }
+
         uuepbs::CostumePresets m_costumes;    // <presets>\_library\costumes.json (window and bridge threads; locks itself)
         Clock::time_point m_char_list_check{};
         std::string m_shelf_source;

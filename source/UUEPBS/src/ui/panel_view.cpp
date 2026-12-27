@@ -441,6 +441,8 @@ namespace uuepbs::ui
     void PanelView::draw()
     {
         sync();
+        m_sculptor_tab_was = m_sculptor_tab; // the tabs are drawn after the undo keys are looked at
+        m_sculptor_tab = false;
         track_history();
         Skin& sk = skin();
         const ImGuiViewport* vp = ImGui::GetMainViewport();
@@ -489,7 +491,7 @@ namespace uuepbs::ui
             constexpr bool kShowScaleTab = false;
             constexpr bool kShowLooksTab = false;
             // The ### ids (and icon keys) stay as before so skins and saved focus keep working.
-            // Tab order: Advanced (opens first), Body, Presets, Status.
+            // Tab order: Advanced (opens first), Body, Presets, Morphs (mesh overlay prototype, when on), Status.
             if (tab("Advanced###detailed", "detailed", Tab::Detailed))
             {
                 draw_detailed();
@@ -513,6 +515,11 @@ namespace uuepbs::ui
             if (tab("Presets###presets", "presets", Tab::Presets))
             {
                 draw_presets();
+                ImGui::EndTabItem();
+            }
+            if (m_mesh_overlay && tab("Real-time 3D Model Sculptor###morphs", "morphs", Tab::Morphs))
+            {
+                draw_morphs();
                 ImGui::EndTabItem();
             }
             if (tab("Status###status", "status", Tab::Status))
@@ -3613,10 +3620,44 @@ namespace uuepbs::ui
         // A slider being dragged or typed into is one step, recorded once it is let go.
         m_history.observe(actor, snapshot(), ImGui::IsAnyItemActive());
 
-        const ImGuiIO& io = ImGui::GetIO();
+        ImGuiIO& io = ImGui::GetIO();
+        if (m_mesh_overlay)
+        {
+            // the sculptor's keys work only while this window is drawn, and not while one of its text fields has the keyboard
+            m_mesh_overlay->window_frame(io.WantTextInput);
+            // while they are the sculpt's, Enter / Esc / Space do not also press this window's buttons (keyboard navigation)
+            const bool owns = m_mesh_overlay->owns_undo_keys();
+            if (owns && (io.ConfigFlags & ImGuiConfigFlags_NavEnableKeyboard))
+            {
+                io.ConfigFlags &= ~ImGuiConfigFlags_NavEnableKeyboard;
+                m_nav_paused = true;
+            }
+            else if (!owns && m_nav_paused)
+            {
+                io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
+                m_nav_paused = false;
+            }
+        }
         if (io.WantTextInput || ImGui::IsAnyItemActive())
         {
             return; // text fields keep their own Ctrl+Z
+        }
+        if (m_mesh_overlay && m_mesh_overlay->owns_undo_keys())
+        {
+            return; // picking with the mouse over the game: Ctrl+Z / Ctrl+Y are the sculpt's (the overlay reads them)
+        }
+        if (m_mesh_overlay && m_sculptor_tab_was)
+        {
+            // on the Real-time 3D Model Sculptor tab they undo the sculpt, not the sliders
+            if (ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_Z))
+            {
+                m_mesh_overlay->sculpt(overlay::SculptCommand::Undo);
+            }
+            else if (ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_Y) || ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiMod_Shift | ImGuiKey_Z))
+            {
+                m_mesh_overlay->sculpt(overlay::SculptCommand::Redo);
+            }
+            return;
         }
         if (ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_Z))
         {

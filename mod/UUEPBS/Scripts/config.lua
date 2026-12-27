@@ -242,6 +242,14 @@ return {
     -- "ubs hands" shows the names of the animations playing.
     HandContactAnims = "",
 
+    -- Mesh overlay (prototype, Morphs tab in the window): reads the picked character mesh's vertices and bone
+    -- weights from the game once (from the GPU when the game keeps no CPU copy), then draws them over the game in
+    -- a see-through window of its own, coloured by a bone's weights, with a brush to pick vertices. It never hooks
+    -- the game's renderer (DLSS / FSR / frame generation are not touched). Off by default; restart after changing.
+    -- "ubs mesh" in the console: on | off | read | pick | points | wire | lod <n> | bone <name>
+    MeshOverlay = false,
+    MeshOverlayPollMs = 250, -- how often the camera and the mesh position are reported while the overlay is on
+
     Verbose = false,
 
     -- Starting values for a new game profile. The first time the mod runs in a game it writes

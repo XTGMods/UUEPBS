@@ -23,11 +23,11 @@ end() { echo "::endgroup::"; }
 CORE=("$S"/core/*.cpp)
 IMGUI_SRC=("$IMGUI/imgui.cpp" "$IMGUI/imgui_draw.cpp" "$IMGUI/imgui_tables.cpp" "$IMGUI/imgui_widgets.cpp")
 
-for t in sculpt changes symmetry mirror preset_library costumes looks names share compare morph_sort body_editor follow camera; do
+for t in sculpt changes symmetry mirror preset_library costumes looks names share compare morph_sort body_editor follow camera mesh sculptor; do
   step "test_$t"
-  opt=""; [ "$t" = sculpt ] && opt="-O1"
+  opt=""; { [ "$t" = sculpt ] || [ "$t" = mesh ] || [ "$t" = sculptor ]; } && opt="-O1"
   $CXX -std=c++23 $opt -I"$S" "test_$t.cpp" "${CORE[@]}" -o "$OUT/test_$t"
-  if [ "$t" = preset_library ]; then "$OUT/test_$t" "$OUT/library"; elif [ "$t" = costumes ]; then "$OUT/test_$t" "$OUT/costumes"; else "$OUT/test_$t"; fi
+  if [ "$t" = preset_library ]; then "$OUT/test_$t" "$OUT/library"; elif [ "$t" = costumes ]; then "$OUT/test_$t" "$OUT/costumes"; elif [ "$t" = sculptor ]; then "$OUT/test_$t" "$OUT/sculptor"; else "$OUT/test_$t"; fi
   end
 done
 
@@ -63,6 +63,7 @@ $LUA collision_test.lua "$SCRIPTS"
 $LUA copies_test.lua "$SCRIPTS"
 $LUA hands_test.lua "$SCRIPTS"
 $LUA costumes_test.lua "$SCRIPTS"
+$LUA meshview_test.lua "$SCRIPTS"
 end
 
 step "Lua <-> DLL bridge harness"
@@ -76,6 +77,8 @@ mkdir -p "$OUT/bridge_objptr"
 UUEPBS_OBJPTR=1 $LUA lua_harness.lua "$SCRIPTS" "$OUT/bridge_peer" "$OUT/bridge_objptr" gon
 echo "--- harness mode: gon, per-costume timings turned down (CostumeLoadHoldMs 5000, CostumeSteadyMs 0, CostumeCheckIntervalMs 400)"
 UUEPBS_COSTUME_TIMES=1 $LUA lua_harness.lua "$SCRIPTS" "$OUT/bridge_peer" "$OUT/bridge" gon
+echo "--- harness mode: gon, mesh overlay prototype on (view-only meshes for the Morphs tab)"
+UUEPBS_MESHVIEW=1 $LUA lua_harness.lua "$SCRIPTS" "$OUT/bridge_peer" "$OUT/bridge" gon
 for m in generic nodir broken legacy polaris nobody tekkenedit tekkenjson names sb sbon sbnew wuchang; do
   echo "--- harness mode: $m"
   $LUA lua_harness.lua "$SCRIPTS" "$OUT/bridge_peer" "$OUT/bridge" "$m"
@@ -93,7 +96,7 @@ end
 
 step "ui_preview"
 [ -f roku_ref.txt ] || { echo "roku_ref.txt missing: ui_preview would only preview the no-mesh state"; exit 1; }
-$CXX -std=c++23 -O2 -I"$S" -I"$IMGUI" ui_preview.cpp "$S/ui/panel_view.cpp" "$S/ui/looks_view.cpp" "$S/ui/portraits.cpp" \
+$CXX -std=c++23 -O2 -I"$S" -I"$IMGUI" ui_preview.cpp "$S/ui/panel_view.cpp" "$S/ui/looks_view.cpp" "$S/ui/morphs_view.cpp" "$S/ui/portraits.cpp" \
   "$S/ui/soft_raster.cpp" "$S/ui/skin.cpp" "$S/ui/image_decode.cpp" "${CORE[@]}" "${IMGUI_SRC[@]}" -o "$OUT/ui_preview"
 mkdir -p "$OUT/preview"
 cp roku_ref.txt "$OUT/preview/"

@@ -14,6 +14,10 @@ namespace uuepbs
 {
     class PresetShelf;
     class CostumePresets;
+    namespace overlay
+    {
+        class Control;
+    }
 }
 
 namespace uuepbs::ui
@@ -31,6 +35,7 @@ namespace uuepbs::ui
         std::string version;
         TargetSource* targets{};
         CostumePresets* costumes{}; // per-costume presets (Presets tab > This costume), optional
+        overlay::Control* mesh_overlay{}; // mesh overlay prototype (Morphs tab), optional
         std::filesystem::path skins_folder; // "<Win64>\\UUEPBS Skins": one sub-folder per skin
         std::string skin;                    // config.lua Skin: used until a skin is picked in the window
     };

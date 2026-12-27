@@ -145,6 +145,22 @@ namespace uuepbs::bridge
                 state.costume.label = f.size() >= 4 ? std::string(f[3]) : std::string();
                 state.costume.meshes = f.size() >= 5 ? std::string(f[4]) : std::string();
             }
+            else if (kind == "mview" && f.size() >= 10)
+            {
+                MeshViewSample& m = state.mview;
+                m.component = static_cast<uintptr_t>(to_uint(f[1], 16));
+                m.mesh = static_cast<uintptr_t>(to_uint(f[2], 16));
+                m.camera = static_cast<uintptr_t>(to_uint(f[3], 16));
+                const auto three = [](std::string_view text, double out[3]) {
+                    const std::string t(text);
+                    return std::sscanf(t.c_str(), "%lf %lf %lf", &out[0], &out[1], &out[2]) == 3;
+                };
+                const std::string fov(f[9]);
+                m.valid = m.component != 0 && three(f[4], m.location) && three(f[5], m.rotation) && three(f[6], m.scale) &&
+                          three(f[7], m.camera_location) && three(f[8], m.camera_rotation) && std::sscanf(fov.c_str(), "%lf", &m.fov) == 1;
+                m.mesh_path = f.size() >= 11 ? std::string(f[10]) : std::string();
+                m.nanite = f.size() >= 12 && f[11] == "1";
+            }
             else if (kind == "gone" && f.size() >= 2 && !f[1].empty())
             {
                 state.gone.emplace_back(f[1]);
@@ -161,6 +177,16 @@ namespace uuepbs::bridge
                 r.owner_engine = f.size() >= 8 ? std::string(f[7]) : std::string();
                 state.rigs.push_back(std::move(r));
                 rig = &state.rigs.back();
+            }
+            else if (kind == "vrig" && f.size() >= 5)
+            {
+                RigInfo r;
+                r.address = static_cast<uintptr_t>(to_uint(f[1], 16));
+                r.label = std::string(f[2]);
+                r.owner = std::string(f[3]);
+                r.actor = !f[4].empty() ? std::string(f[4]) : std::string("player");
+                state.views.push_back(std::move(r));
+                rig = &state.views.back();
             }
             else if (kind == "bones" && rig)
             {
@@ -258,6 +284,8 @@ namespace uuepbs::bridge
                 return std::nullopt;
             }
         }
+        // a broken view-only mesh is dropped on its own: it must not cost the edited meshes their update
+        std::erase_if(state.views, [](const RigInfo& r) { return r.address == 0 || r.names.empty() || r.names.size() != r.parents.size(); });
         return state;
     }
 
@@ -335,6 +363,12 @@ namespace uuepbs::bridge
             char buf[32];
             std::snprintf(buf, sizeof(buf), "%.4f", height);
             out += "height\t" + clean_field(key) + "\t" + buf + "\n";
+        }
+        if (s.mview)
+        {
+            char buf[32];
+            std::snprintf(buf, sizeof(buf), "%llX", static_cast<unsigned long long>(s.mview));
+            out += std::string("mview\t") + buf + "\n";
         }
         out += "morph\t" + std::to_string(s.morph_revision) + "\n";
         for (const DllState::Morph& m : s.morphs)

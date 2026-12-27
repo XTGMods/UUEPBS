@@ -19,8 +19,12 @@
 //     "format": "UUEPBS costume presets",
 //     "version": 1,
 //     "costumes": {
-//       "0e0e70436baf08f9": { "path": "286eabec376cbef6", "name": "Eve Suit 08", "meshes": "CH_P_EVE_08", "preset": "Curvy" }
-//     },
+//       "0e0e70436baf08f9": { "path": "286eabec376cbef6", "name": "Eve Suit 08", "meshes": "CH_P_EVE_08", "preset": "Curvy",
+//         "morphs": [ { "name": "Jacket bulge", "file": "_library/morphs/0e0e70436baf08f9/Jacket bulge.ubsmorph",
+//                       "mesh": "/Game/.../SK_Jacket.SK_Jacket", "component": "Jacket", "lod": 0, "vertices": 17460,
+//                       "positions_crc": "1a2b3c4d", "deltas": 1011, "min": 0, "max": 1 } ] }
+//     },                           "preset" may be "" when a costume only has morphs (Real-time 3D Model Sculptor,
+//                                  morph_file.hpp: the .ubsmorph file holds the vertex data)
 //     "autoload": true,            Auto-load linked presets (Presets tab): off = linked costumes load nothing
 //     "persistent": false,         Persistent sliders (Presets tab): costumes without a preset keep the sliders
 //     "others": "reset",           reset | preset (with persistent off)
@@ -37,6 +41,7 @@
 #include <map>
 #include <mutex>
 #include <optional>
+#include <cstdint>
 #include <string>
 #include <vector>
 
@@ -62,6 +67,24 @@ namespace uuepbs
             std::string label;
             std::string meshes;
             std::string preset;
+        };
+        // A finished sculpt of one of the costume's meshes (the vertex data is in `file`, a .ubsmorph).
+        struct Morph
+        {
+            std::string name;
+            std::string file;      // relative to the presets folder, '/' separated
+            std::string mesh;      // mesh asset path
+            std::string component; // the mesh as the window showed it
+            int lod{0};
+            uint32_t vertices{};
+            uint32_t positions_crc{};
+            uint32_t deltas{};
+            double min{0.0}, max{1.0}; // slider range
+        };
+        struct MorphSet
+        {
+            std::string path, label, meshes; // of the costume (also kept when no preset is linked)
+            std::vector<Morph> list;
         };
         enum class Others
         {
@@ -109,6 +132,11 @@ namespace uuepbs
         // Auto-load linked presets (default on): off = a costume with a linked preset loads nothing.
         bool autoload() const;
         bool set_autoload(bool on);
+        // Morphs: one per name (any case) and costume; saving one with the same name replaces it.
+        bool add_morph(const Costume& c, const Morph& m);
+        std::vector<Morph> morphs_of(const std::string& key) const;
+        bool remove_morph(const std::string& key, const std::string& name);
+
         // A deleted preset: links to it (and "others") go. Returns how many links went.
         size_t forget_preset(const std::string& preset);
 
@@ -118,6 +146,7 @@ namespace uuepbs
         struct Data
         {
             std::map<std::string, Link> links; // key -> link
+            std::map<std::string, MorphSet> morphs; // key -> morphs (costumes with none are not listed)
             bool autoload{true};
             bool persistent{false};
             Others others{Others::Reset};

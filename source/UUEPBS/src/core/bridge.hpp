@@ -26,6 +26,12 @@
 //     looks <tab> <actor key> <tab> <text>             (optional: what the Looks tab changed on that character)
 //     play <tab> <actor key> <tab> <animation name>    (optional: the montage, else the single animation, it plays)
 //     cmd <tab> <id> <tab> <verb> <tab> <argument>
+//     mview <tab> <component hex> <tab> <mesh asset hex> <tab> <camera manager hex> <tab> <x y z> <tab> <pitch yaw roll>
+//           <tab> <scale x y z> <tab> <camera x y z> <tab> <camera pitch yaw roll> <tab> <fov> <tab> <mesh path> <tab> <nanite 0|1>
+//     vrig <tab> <address hex> <tab> <label> <tab> <owner> <tab> <actor key>, then bones / parents lines
+//                                                       (mesh overlay prototype: a mesh that is not edited, e.g. a costume
+//                                                        piece on its own skeleton; the overlay can show it, nothing edits it)
+//                                                       (mesh overlay prototype: only while the DLL asks for it)
 //     #end <seq>
 //
 //   bridge_out.txt  written by the DLL (atomically replaced), read by Lua
@@ -47,6 +53,7 @@
 //                                                       (Character Scale > Camera; none = the game's own camera)
 //     collui <tab> <counter> <tab> <on 0/1>             (the window's "Collision follows Height" switch was clicked)
 //     height <tab> <actor key> <tab> <height>           (Character Scale > Height, != 1; Lua sizes its collision capsule)
+//     mview <tab> <component hex>                       (mesh overlay prototype: Lua reports that component and the camera)
 //
 // Actor keys: "player" for the default character (the controlled pawn or the profile's Target),
 // otherwise the actor's address in hex. "primary" is the main mesh of that character.
@@ -116,6 +123,17 @@ namespace uuepbs::bridge
         std::string meshes; // mesh asset names, comma separated
     };
 
+    // Mesh overlay prototype (win/mesh_overlay.hpp): what the engine says about the component and the camera.
+    struct MeshViewSample
+    {
+        bool valid{};
+        uintptr_t component{}, mesh{}, camera{};
+        double location[3]{}, rotation[3]{}, scale[3]{1.0, 1.0, 1.0};
+        double camera_location[3]{}, camera_rotation[3]{}, fov{};
+        std::string mesh_path; // the mesh asset ("/Game/.../SK_Jacket.SK_Jacket"), empty from older scripts
+        bool nanite{};         // the mesh is drawn by Nanite (UE 5.5+ skinned Nanite with r.Nanite on): it cannot be sculpted
+    };
+
     struct LuaState
     {
         std::string session;
@@ -124,6 +142,7 @@ namespace uuepbs::bridge
         Choice target;
         std::vector<Choice> candidates;
         std::vector<RigInfo> rigs;
+        std::vector<RigInfo> views; // "vrig": meshes the mesh overlay may show but nothing edits
         std::vector<Command> commands;
         std::vector<std::string> animated_morphs; // "manim": morphs the game keeps overwriting
         std::vector<std::string> gone;            // kept characters that no longer exist
@@ -133,6 +152,7 @@ namespace uuepbs::bridge
         Costume costume;                          // what the player wears (per-costume presets)
         std::map<std::string, std::string> looks; // actor key -> what Looks changed there (looks.hpp)
         std::map<std::string, std::string> playing; // actor key -> animation it plays (Hand Contact)
+        MeshViewSample mview;                       // mesh overlay prototype
 
         std::string setting(const std::string& key, const std::string& fallback = {}) const
         {
@@ -183,6 +203,7 @@ namespace uuepbs::bridge
         std::vector<std::string> scaled;                        // characters whose sliders scale bones right now
         std::vector<std::pair<std::string, CameraWish>> cameras; // Character Scale > Camera, per actor key
         std::vector<std::pair<std::string, double>> heights;    // Character Scale > Height (!= 1), per actor key
+        uintptr_t mview{};                                      // mesh overlay prototype: component Lua should report
     };
 
     std::string format_dll_state(const DllState& state);

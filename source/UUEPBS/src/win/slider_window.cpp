@@ -128,6 +128,7 @@ namespace uuepbs::ui
                 }
                 m_view.configure(shelf, this, options.targets, options.version, options.topmost);
                 m_view.set_costumes(options.costumes);
+                m_view.set_mesh_overlay(options.mesh_overlay);
                 m_wake = CreateEventW(nullptr, FALSE, FALSE, nullptr);
                 m_thread = CreateThread(nullptr, 0, &Panel::entry, this, 0, &m_thread_id);
                 return m_thread != nullptr;

@@ -73,6 +73,29 @@ Known risks of the readback, for testing:
   small per-call cost for the rest of the session).
 - **Vulkan games** are not supported (positions come only from a CPU copy, if the mesh keeps one).
 
+## Game input while picking
+
+With **Block game input while picking** on (the default), Pick mode keeps the game's own input away from it,
+the way Otis_Inf's camera tools (IGCS, UUU's "block input to game") do it: below the engine, at the message
+pump. `win/input_block.cpp` swaps `PeekMessageA/W`, `GetMessageA/W` and `XInputGetState` in the import tables
+(normal and delay-loaded) of the game's modules, not in this DLL and not in Windows' own DLLs. While blocking:
+
+- a keyboard, client-area mouse or raw input (`WM_INPUT`) message addressed to the game window (or a child of
+  it) becomes `WM_NULL` before the game's pump hands it on, so no input system sees it (legacy input,
+  Enhanced Input, CommonUI, a game's own); the mouse wheel is passed to the overlay (brush size);
+- `XInputGetState` returns a connected pad with nothing pressed.
+
+Left alone: `WM_SYS*` keys (Alt+Tab, Alt+F4, Alt+Enter), every other window (the slider window and the overlay
+are top-level windows with their own message loops in this DLL, the UE4SS console). Unlike a process-wide
+hook this never starves UUEPBS's own window; but another tool's process-wide block (UUU) still would, so
+turn that one off while picking. Pick mode off, the overlay off or the game losing the front gives the
+input back at once; `ubs mesh unblock` turns Pick mode off from the console. The import slots stay swapped
+after the first use (an engine thread can be inside a hook at any time); the hooks then only pass calls on.
+
+Not covered: games that poll `GetAsyncKeyState` / `GetKeyboardState`, or read DirectInput or GameInput (UE
+5.4+'s optional GameInput plugin). A key held while blocking starts is still down for the game until it is
+pressed again.
+
 ## Known limits of the prototype
 
 - Morph targets (and cloth, and anything the game does in a mesh deformer) are not applied to the drawn

@@ -39,6 +39,7 @@ namespace uuepbs::overlay
         int weight_bone{-1};    // heat map of this bone's weights (-1: plain)
         float brush{30.0f};     // pick brush radius, pixels
         bool pick{false};       // the overlay takes the mouse: left button selects, right button deselects, wheel = brush size
+        bool block_input{true}; // while picking, the game's message pump gets no keyboard / mouse / pad input (win/input_block)
         int lod{-1};            // -1: the first resident LOD
         int fps{30};
         float opacity{0.85f};
@@ -56,6 +57,7 @@ namespace uuepbs::overlay
         std::string weights;    // skin weight format
         bool native_camera{}, native_transform{};
         std::string pose_source; // "own", or how it follows the main mesh
+        std::string input_block; // input_block::describe() while picking with blocking on, else empty
         double frame_ms{};
         std::vector<std::string> bones;
         std::vector<mesh::BoneShare> selection; // what the selection is weighted to

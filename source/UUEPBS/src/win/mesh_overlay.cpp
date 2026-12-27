@@ -5,6 +5,7 @@
 #include "../core/presets.hpp"
 #include "../core/registry.hpp"
 #include "gpu_readback.hpp"
+#include "input_block.hpp"
 #include "pose_hook.hpp"
 
 #define WIN32_LEAN_AND_MEAN
@@ -575,6 +576,7 @@ namespace uuepbs::overlay
           private:
             void hide()
             {
+                input_block::set(false, nullptr, nullptr); // the game gets its input back whenever the overlay is not up
                 if (m_visible)
                 {
                     ShowWindow(m_hwnd, SW_HIDE);
@@ -745,6 +747,8 @@ namespace uuepbs::overlay
                     set_state("hidden while the game is not in front");
                     return false;
                 }
+                // picking: the game's own input is kept from it (its message pump, input_block.hpp)
+                input_block::set(s.pick && s.block_input, game, m_hwnd);
                 RECT client{};
                 GetClientRect(game, &client);
                 POINT origin{0, 0};
@@ -860,6 +864,7 @@ namespace uuepbs::overlay
                 g_status.native_camera = cam;
                 g_status.native_transform = xf;
                 g_status.pose_source = m_pose_source;
+                g_status.input_block = g_settings.pick && g_settings.block_input ? input_block::describe() : std::string();
                 g_status.frame_ms = g_status.frame_ms * 0.9 + ms * 0.1;
                 if (count != g_status.selected || (count && ++m_share_tick % 15 == 0))
                 {
@@ -1273,6 +1278,12 @@ namespace uuepbs::overlay
             set_settings(s);
             return std::string("pick mode ") + (s.pick ? "on: left button selects, right button deselects, wheel sizes the brush" : "off");
         }
+        if (a == "unblock")
+        {
+            s.pick = false; // the overlay lets go of the game's input with its next frame
+            set_settings(s);
+            return "pick mode off: the game gets its input back";
+        }
         if (a == "points" || a == "wire")
         {
             s.draw = a == "wire" ? DrawMode::Wireframe : DrawMode::Points;
@@ -1307,6 +1318,6 @@ namespace uuepbs::overlay
         }
         const Status st = status();
         return "mesh overlay: " + st.state + (st.report.empty() ? "" : "\n" + st.report) +
-               "\nubs mesh [on|off|read|pick|points|wire|lod <n>|bone <name>]";
+               "\nubs mesh [on|off|read|pick|unblock|points|wire|lod <n>|bone <name>]";
     }
 } // namespace uuepbs::overlay

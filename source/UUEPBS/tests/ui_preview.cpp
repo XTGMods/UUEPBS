@@ -529,7 +529,7 @@ int main(int argc, char** argv)
     // Mesh overlay prototype (Morphs tab): an overlay showing Roku's body with a brushed selection.
     struct FakeOverlay final : overlay::Control
     {
-        overlay::Settings s{true, overlay::DrawMode::Points, true, 3, 36.0f, true, -1, 30, 0.85f};
+        overlay::Settings s{true, overlay::DrawMode::Points, true, 3, 36.0f, true, true, -1, 30, 0.85f};
         overlay::Settings settings() override { return s; }
         void set_settings(const overlay::Settings& n) override { s = n; }
         overlay::Status status() override
@@ -547,6 +547,7 @@ int main(int argc, char** argv)
             st.weights = "8 influences, 8 bit bone indices, 8 bit weights";
             st.native_camera = st.native_transform = true;
             st.frame_ms = 4.2;
+            st.input_block = "blocked (5 import slot(s) in 1 module(s))";
             st.bones = {"root", "pelvis", "spine_01", "thigh_l", "calf_l", "thigh_r", "calf_r", "butt_l"};
             st.selected = 1312;
             st.selection = {{3, 902.4, 1201}, {7, 288.1, 640}, {1, 121.5, 410}};

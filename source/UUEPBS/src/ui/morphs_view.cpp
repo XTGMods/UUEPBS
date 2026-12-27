@@ -173,6 +173,16 @@ namespace uuepbs::ui
         ImGui::SameLine();
         ImGui::SetNextItemWidth(px(220.0f));
         changed |= sk.slider_float("Brush##mesh_overlay", &s.brush, 4.0f, 400.0f, "%.0f px");
+        changed |= sk.checkbox("Block game input while picking", &s.block_input);
+        tooltip("While Pick mode is on, the game's keyboard, mouse and gamepad input is held back before the game sees it\n"
+                "(no attacks or skills while you click). This window and the overlay keep theirs. Pick mode off gives it back.\n"
+                "Turn off another tool's own input blocking (UUU) meanwhile: it would hold back this window's input too.\n"
+                "Console: 'ubs mesh unblock' turns Pick mode off.");
+        if (s.pick && s.block_input && !st.input_block.empty())
+        {
+            const bool on = st.input_block.rfind("blocked", 0) == 0;
+            wrapped(on ? good() : warn(), "Game input: " + st.input_block);
+        }
         if (sk.button("Clear selection"))
         {
             ov.clear_selection();

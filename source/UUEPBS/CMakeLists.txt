@@ -80,6 +80,7 @@ add_library(UUEPBS SHARED
     src/ui/skin.cpp
     src/ui/soft_raster.cpp
     src/win/gpu_readback.cpp
+    src/win/input_block.cpp
     src/win/mesh_overlay.cpp
     src/win/pose_hook.cpp
     src/win/slider_window.cpp)

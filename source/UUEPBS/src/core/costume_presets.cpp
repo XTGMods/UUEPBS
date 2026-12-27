@@ -96,6 +96,7 @@ namespace uuepbs
                    ", \"preset\": " + quote(l.preset) + " }";
         }
         out += first ? "},\n" : "\n  },\n";
+        out += std::string("  \"autoload\": ") + (data.autoload ? "true" : "false") + ",\n";
         out += std::string("  \"persistent\": ") + (data.persistent ? "true" : "false") + ",\n";
         out += "  \"others\": " + quote(others_name(data.others)) + ",\n";
         out += "  \"others_preset\": " + quote(data.others_preset) + ",\n";
@@ -141,6 +142,8 @@ namespace uuepbs
         {
             out.others = Others::Reset;
         }
+        const JsonValue* autoload = root.find("autoload");
+        out.autoload = !(autoload && autoload->kind == JsonValue::Kind::Bool && !autoload->boolean); // missing = on
         const JsonValue* persistent = root.find("persistent");
         out.persistent = (persistent && persistent->kind == JsonValue::Kind::Bool && persistent->boolean) || others == "keep";
         out.last = text_of(root.find("last"));
@@ -235,6 +238,11 @@ namespace uuepbs
             return a;
         }
         const auto own = m_data.links.find(c.key);
+        if (own != m_data.links.end() && !m_data.autoload)
+        {
+            a.text = "costume " + shown(c) + ": preset " + own->second.preset + " is linked, not loaded (auto-load linked presets off)";
+            return a;
+        }
         if (own != m_data.links.end())
         {
             a.kind = Action::Kind::Load;
@@ -399,6 +407,24 @@ namespace uuepbs
         }
         reload_locked();
         m_data.persistent = on;
+        return write_locked();
+    }
+
+    bool CostumePresets::autoload() const
+    {
+        std::lock_guard guard(m_lock);
+        return m_data.autoload;
+    }
+
+    bool CostumePresets::set_autoload(bool on)
+    {
+        std::lock_guard guard(m_lock);
+        if (m_file.empty())
+        {
+            return false;
+        }
+        reload_locked();
+        m_data.autoload = on;
         return write_locked();
     }
 

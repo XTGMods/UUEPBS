@@ -56,12 +56,17 @@ static void test_file()
     CHECK(CostumePresets::parse(CostumePresets::serialize(empty), back) && back.links.empty() && back.others == CostumePresets::Others::Reset &&
           !back.persistent);
     CostumePresets::Data kept;
+    CHECK(back.autoload);
+    kept.autoload = false;
+    CHECK(CostumePresets::parse(CostumePresets::serialize(kept), back) && !back.autoload);
+    kept.autoload = true;
     kept.persistent = true;
     CHECK(CostumePresets::parse(CostumePresets::serialize(kept), back) && back.persistent);
     CHECK(!CostumePresets::parse("{ \"presets\": {} }", back)); // another file
     CHECK(!CostumePresets::parse("not json", back));
     // "others": "preset" without a preset means keep; unknown words too
-    CHECK(CostumePresets::parse("{ \"costumes\": {}, \"others\": \"preset\" }", back) && back.others == CostumePresets::Others::Reset);
+    CHECK(CostumePresets::parse("{ \"costumes\": {}, \"others\": \"preset\" }", back) && back.others == CostumePresets::Others::Reset &&
+          back.autoload); // no "autoload" = on
     CHECK(CostumePresets::parse("{ \"costumes\": {}, \"others\": \"keep\" }", back) && back.persistent); // an earlier build's "keep"
     CHECK(CostumePresets::parse("\xEF\xBB\xBF{ \"costumes\": {}, \"others\": \"RESET\" }", back) && back.others == CostumePresets::Others::Reset);
 }
@@ -121,6 +126,22 @@ static void test_links(const fs::path& presets)
     CHECK(a.kind == Kind::None && a.text.find("persistent") != std::string::npos);
     CHECK(c.wear(kSuit, true).kind == Kind::Load && c.wear(kCoat, true).kind == Kind::None);
     CHECK(c.set_persistent(false) && !c.persistent());
+
+    // auto-load linked presets off: linked costumes load nothing (sliders stay), the rest is as before
+    CHECK(c.autoload());
+    CHECK(c.set_autoload(false) && !c.autoload());
+    a = c.wear(kSuit, true);
+    CHECK(a.kind == Kind::None && a.preset.empty() && a.text.find("auto-load") != std::string::npos);
+    CHECK(c.link_of(kSuit.key) && c.link_of(kSuit.key)->preset == "Petite"); // the link is kept
+    CHECK(c.wear(kSwim, true).kind == Kind::Reset);
+    CHECK(c.wear(kSuitMod, true).kind == Kind::None);
+    {
+        CostumePresets off;
+        off.set_presets_folder(presets);
+        CHECK(!off.autoload());
+    }
+    CHECK(c.set_autoload(true) && c.autoload());
+    CHECK(c.wear(kSuit, true).kind == Kind::Load);
 
     // costumes without a preset: reset, or one preset
     CHECK(c.set_others(CostumePresets::Others::Reset));

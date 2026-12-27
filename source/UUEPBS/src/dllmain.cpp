@@ -1044,7 +1044,7 @@ namespace
             }
         }
 
-        // ubs costume [link <preset> | unlink | persistent on|off]: what the player wears and the preset it loads; links the costume.
+        // ubs costume [link <preset> | unlink | autoload on|off | persistent on|off]: what the player wears and the preset it loads; links the costume.
         std::string costume_command(const std::string& argument)
         {
             if (!m_costumes.ready())
@@ -1068,6 +1068,13 @@ namespace
                 }
                 text = m_costumes.link(*cur, rest) ? "'" + rest + "' now loads whenever " + name + " is put on" : "could not write " + uuepbs::path_to_utf8(m_costumes.file());
             }
+            else if (verb == "autoload")
+            {
+                const bool on = fold_arg(rest) != "off";
+                text = !m_costumes.set_autoload(on) ? "could not write " + uuepbs::path_to_utf8(m_costumes.file())
+                       : on ? std::string("auto-load linked presets on: a costume loads its linked preset when it is put on")
+                            : std::string("auto-load linked presets off: linked presets load only by hand (Presets tab > This costume)");
+            }
             else if (verb == "persistent")
             {
                 const bool on = fold_arg(rest) != "off";
@@ -1084,7 +1091,7 @@ namespace
                 const auto own = m_costumes.link_of(cur->key);
                 const auto like = own ? std::nullopt : m_costumes.similar_to(*cur);
                 text = "costume: " + name + " (" + cur->key + ", meshes " + cur->meshes + ")\n";
-                text += own    ? "loads preset " + own->preset
+                text += own    ? (m_costumes.autoload() ? "loads preset " : "linked to preset (auto-load off) ") + own->preset
                         : like ? "changed since preset " + like->preset + " was linked (Presets tab > This costume: Use its preset)"
                         : m_costumes.persistent() ? std::string("no preset linked; persistent sliders: they stay as they are")
                                                   : std::string("no preset linked; other costumes: ") + uuepbs::CostumePresets::others_name(m_costumes.others()) +

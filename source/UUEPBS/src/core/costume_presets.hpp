@@ -5,7 +5,8 @@
 //   key         the path plus what the mesh assets say about themselves (material slots, bones, morphs,
 //               size): the fingerprint. A replacer mod keeps the vanilla path but not the fingerprint.
 // A preset is linked to a fingerprint key. When a costume is put on:
-//   1. a link to its key loads that preset on the player;
+//   1. a link to its key loads that preset on the player (with "autoload" off it only says so: nothing loads,
+//      the sliders stay, and Presets tab > This costume can load it by hand);
 //   2. else a link to another key with the same path (a costume mod was updated, a replacer installed)
 //      loads nothing: the window offers "Use its preset", which moves that link to the new key;
 //   3. else, with Persistent sliders on, the sliders stay as they are (they persist through every costume);
@@ -20,6 +21,7 @@
 //     "costumes": {
 //       "0e0e70436baf08f9": { "path": "286eabec376cbef6", "name": "Eve Suit 08", "meshes": "CH_P_EVE_08", "preset": "Curvy" }
 //     },
+//     "autoload": true,            Auto-load linked presets (Presets tab): off = linked costumes load nothing
 //     "persistent": false,         Persistent sliders (Presets tab): costumes without a preset keep the sliders
 //     "others": "reset",           reset | preset (with persistent off)
 //     "others_preset": "",         the preset "others": "preset" loads
@@ -71,7 +73,7 @@ namespace uuepbs
         {
             enum class Kind
             {
-                None,  // nothing (the same costume, persistent sliders, the session's sliders kept)
+                None,  // nothing (the same costume, persistent sliders, auto-load off, the session's sliders kept)
                 Load,  // load `preset` on the player
                 Reset, // reset the player's sliders ("others": "reset")
                 Ask    // only the path matches a link: offered in the window, nothing loaded
@@ -104,6 +106,9 @@ namespace uuepbs
         // Persistent sliders: costumes without a preset of their own keep the sliders instead of "others".
         bool persistent() const;
         bool set_persistent(bool on);
+        // Auto-load linked presets (default on): off = a costume with a linked preset loads nothing.
+        bool autoload() const;
+        bool set_autoload(bool on);
         // A deleted preset: links to it (and "others") go. Returns how many links went.
         size_t forget_preset(const std::string& preset);
 
@@ -113,6 +118,7 @@ namespace uuepbs
         struct Data
         {
             std::map<std::string, Link> links; // key -> link
+            bool autoload{true};
             bool persistent{false};
             Others others{Others::Reset};
             std::string others_preset;

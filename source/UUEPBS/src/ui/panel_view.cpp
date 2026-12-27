@@ -3053,8 +3053,8 @@ namespace uuepbs::ui
         {
             return 0.0f;
         }
-        // section bar + wearing + status + buttons + other costumes (+ the linked costumes list's header)
-        return ImGui::GetFrameHeightWithSpacing() * (m_costume_links.empty() ? 5.4f : 6.4f);
+        // section bar + wearing + status + buttons + check boxes + other costumes (+ the linked costumes list's header)
+        return ImGui::GetFrameHeightWithSpacing() * (m_costume_links.empty() ? 6.4f : 7.4f);
     }
 
     void PanelView::load_on_player(const std::string& preset)
@@ -3110,9 +3110,22 @@ namespace uuepbs::ui
                                   "(material slots, bones, morphs, size). Face, head, hair, eye and weapon meshes are not part of it.";
         tooltip(about.c_str());
 
-        if (own)
+        if (own && m_costumes->autoload())
         {
             ImGui::TextColored(good(), "Loads preset '%s' whenever it is put on.", cut(own->preset, 48).c_str());
+        }
+        else if (own)
+        {
+            ImGui::AlignTextToFramePadding();
+            ImGui::TextColored(muted(), "Linked to '%s' (auto-load off).", cut(own->preset, 40).c_str());
+            tooltip("Auto-load linked presets is off: putting this costume on loads nothing. Load it here when you want it.");
+            ImGui::SameLine();
+            ImGui::BeginDisabled(m_target.key != kPlayerActor);
+            if (sk.button("Load it###costume_load_own", "load"))
+            {
+                load_on_player(own->preset);
+            }
+            ImGui::EndDisabled();
         }
         else if (like)
         {
@@ -3197,7 +3210,20 @@ namespace uuepbs::ui
             ImGui::TextColored(muted(), "(pick Automatic: costumes are the player's)");
         }
 
-        // costumes without a preset of their own: Persistent sliders, else reset / one preset
+        // linked costumes: Auto-load linked presets; costumes without a preset of their own: Persistent sliders, else reset / one preset
+        bool autoload = m_costumes->autoload();
+        if (sk.checkbox("Auto-load linked presets###costume_autoload", &autoload))
+        {
+            m_costumes->set_autoload(autoload);
+            set_message(autoload ? "Auto-load linked presets on: a costume loads its linked preset when it is put on"
+                                 : "Auto-load linked presets off: linked presets load only when you load them");
+        }
+        tooltip("On (default): putting on a costume that has a preset linked loads that preset on the player.\n"
+                "Off: linked costumes load nothing and the sliders stay as they are; the links are kept, and "
+                "\"Load it\" above loads a costume's preset by hand. Costumes without a preset of their own still "
+                "follow Persistent sliders / Other costumes. Player only. Remembered in the presets folder "
+                "(_library\\costumes.json).");
+        ImGui::SameLine();
         bool persistent = m_costumes->persistent();
         if (sk.checkbox("Persistent sliders###costume_persistent", &persistent))
         {
@@ -3210,13 +3236,12 @@ namespace uuepbs::ui
                 "are gone after a costume change.\n"
                 "On: the sliders you have right now (what _last_session holds) stay as they are through every costume change, "
                 "unless the costume has a preset of its own linked.\n"
-                "Either way, a costume with a linked preset loads that preset, and the costume you wore when you left the game "
+                "Either way, a costume with a linked preset loads that preset (with Auto-load linked presets on), and the costume you wore when you left the game "
                 "keeps the sliders it had. Player only. Remembered in the presets folder (_library\\costumes.json).");
         const CostumePresets::Others o = m_costumes->others();
         const std::string others_preset = m_costumes->others_preset();
         const std::string shown = o == CostumePresets::Others::Preset ? "Load '" + cut(others_preset, 32) + "'" : std::string("Reset the sliders");
         ImGui::BeginDisabled(persistent);
-        ImGui::SameLine();
         ImGui::AlignTextToFramePadding();
         ImGui::TextUnformatted("Other costumes:");
         ImGui::SameLine();

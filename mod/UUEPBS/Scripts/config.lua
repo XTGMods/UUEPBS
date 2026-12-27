@@ -39,7 +39,8 @@ return {
     -- meshes are not part of a costume; a game profile can change that with
     -- "CostumeIgnore": ["face", "hair"] or name the costume meshes with "CostumeMeshes": ["Body", "Suit"].
     -- A costume without a preset of its own resets the player's sliders, unless "Persistent sliders" is
-    -- ticked in the Presets tab (then the sliders stay through every costume change).
+    -- ticked in the Presets tab (then the sliders stay through every costume change). Untick "Auto-load linked
+    -- presets" there to keep the links but load them only by hand.
     CostumePresets = true,
 
     -- How the slider window is drawn:

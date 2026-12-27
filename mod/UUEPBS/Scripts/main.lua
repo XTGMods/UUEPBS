@@ -171,6 +171,12 @@ local BuiltInProfiles = {
         -- per-costume presets: the suit is the body mesh; hair, earrings, the hair pin and the sword come and go on their own
         CostumeMeshes = { "CharacterMesh0" },
     },
+    -- Wuchang finishes the player within a few seconds of a load; config.lua's 30 s costume hold (made for
+    -- Stellar Blade's save loads) only held the first costume back.
+    Project_Plague = {
+        Game = "WUCHANG: Fallen Feathers",
+        Features = { CostumeLoadHoldMs = 3000 },
+    },
 }
 
 local Profile = { name = profileKey }
@@ -1391,8 +1397,17 @@ end
 
 -- The stored wrapper still points at the object it was taken from (not a destroyed one, and
 -- not a new object that got the same address). Checked before calling anything on it.
+-- A destroyed component stays a valid object with its old name and mesh until the next garbage collection
+-- (about a minute in UE5): Wuchang destroys the outfit's components on every outfit change, so without the
+-- IsBeingDestroyed read an outfit change was only noticed when the engine purged them.
 local function still(obj, full)
-    return full ~= nil and alive(obj) and full_name(obj) == full
+    if full == nil or not alive(obj) or full_name(obj) ~= full then
+        return false
+    end
+    local ok, gone = pcall(function()
+        return obj:IsBeingDestroyed()
+    end)
+    return not (ok and gone == true)
 end
 
 local function location_of(actor)
@@ -2005,6 +2020,7 @@ do
     -- Picks the character's main mesh and the meshes to edit; adds them to `out`.
     local function build_rigs(e, report, out)
         local actor, comps = e.actor, e.comps
+        e.hidden = {} -- per-costume presets: hidden and 0-bone meshes are not part of the costume
         local tag = e.kept and " [kept]" or ""
         local primary
         local wanted = (Profile.PrimaryComponent or ""):lower()
@@ -2084,6 +2100,7 @@ do
             pcall(function() bones = comp:GetNumBones() or 0 end)
             pcall(function() visible = comp:IsVisible() and "visible" or "hidden" end)
             pcall(function() asset = (mesh_path(comp) or "no mesh"):match("([^/.]+)$") or "?" end)
+            e.hidden[comp] = (bones == 0 or visible == "hidden") or nil
             report[#report + 1] = string.format("  mesh %s%s: %s, %d bones%s, %s, skeleton %s -> %s%s", label,
                 e.attachedFrom[comp] and (" (attached from " .. e.attachedFrom[comp] .. ")") or "", asset, bones,
                 morphCount > 0 and (", " .. morphCount .. " morphs") or "", visible,
@@ -2232,7 +2249,7 @@ do
         end
         -- per-costume presets: what the player wears (uuepbs_costumes.lua), reported once it settles
         if e.key == PLAYER_KEY and late.costume and #built > 0 then
-            late.costume:observe(e.comps, os.clock() * 1000.0)
+            late.costume:observe(e.comps, os.clock() * 1000.0, e.hidden)
             -- the sculpted meshes are watched already (watch_characters); the rest of the costume here
             local sculpted = {}
             for _, r in ipairs(built) do

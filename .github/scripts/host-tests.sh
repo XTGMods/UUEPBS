@@ -76,7 +76,7 @@ mkdir -p "$OUT/bridge_objptr"
 UUEPBS_OBJPTR=1 $LUA lua_harness.lua "$SCRIPTS" "$OUT/bridge_peer" "$OUT/bridge_objptr" gon
 echo "--- harness mode: gon, per-costume timings turned down (CostumeLoadHoldMs 5000, CostumeSteadyMs 0, CostumeCheckIntervalMs 400)"
 UUEPBS_COSTUME_TIMES=1 $LUA lua_harness.lua "$SCRIPTS" "$OUT/bridge_peer" "$OUT/bridge" gon
-for m in generic nodir broken legacy polaris nobody tekkenedit tekkenjson names sb sbon sbnew; do
+for m in generic nodir broken legacy polaris nobody tekkenedit tekkenjson names sb sbon sbnew wuchang; do
   echo "--- harness mode: $m"
   $LUA lua_harness.lua "$SCRIPTS" "$OUT/bridge_peer" "$OUT/bridge" "$m"
 done

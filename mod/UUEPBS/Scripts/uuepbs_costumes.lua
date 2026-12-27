@@ -161,8 +161,10 @@ function C:counts(compName, assetName)
     return not (has_word(compName, self.ignore) or has_word(assetName, self.ignore))
 end
 
--- The costume made by `comps` (the player's skeletal mesh components), or nil when none counts.
-function C:costume_of(comps)
+-- The costume made by `comps` (the player's skeletal mesh components), or nil when none counts. `hidden`
+-- (component -> true) names meshes that are hidden or have no bones: still watched (an asset swap on them is
+-- noticed), but not part of the costume. Wuchang keeps empty, hidden base body parts next to the outfit.
+function C:costume_of(comps, hidden)
     local h = self.h
     local parts, seen, watch = {}, {}, {}
     for _, comp in ipairs(comps or {}) do
@@ -172,7 +174,7 @@ function C:costume_of(comps)
             if an ~= "" and an ~= "None" and self:counts(h.name_of(comp), an) then
                 local path = h.path_of(mesh)
                 watch[#watch + 1] = comp
-                if not seen[path] then
+                if not seen[path] and not (hidden and hidden[comp]) then
                     seen[path] = true
                     -- by path and object: a replacer loaded later has the same path
                     local at = path .. "@" .. tostring(h.addr_of and h.addr_of(mesh) or "")
@@ -215,8 +217,8 @@ function C:costume_of(comps)
 end
 
 -- A collect of the player: remembers what it wears (reported after settleMs without a change).
-function C:observe(comps, now)
-    local c, watch = self:costume_of(comps)
+function C:observe(comps, now, hidden)
+    local c, watch = self:costume_of(comps, hidden)
     self.watch = watch
     if not c then
         self.pending = nil -- nothing to tell by (meshes unloaded for a moment): keep the last one

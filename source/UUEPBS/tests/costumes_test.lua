@@ -99,6 +99,20 @@ local blade = mesh("/Game/Weapon/CH_W_Sword_01.CH_W_Sword_01", { "Metal" })
 local eared = t:costume_of(wearing(comp("CharacterMesh0", suit), comp("SBAccSlot1", ear), comp("SBSkeletalMeshComponent_2147480877", blade)))
 local eared2 = t:costume_of(wearing(comp("CharacterMesh0", suit), comp("SBAccSlot1", ear2)))
 check(eared.meshes == "CH_P_EVE_08" and eared.key == eared2.key, "accessories and weapons are not part of a costume: " .. eared.meshes)
+-- Wuchang: empty, hidden base body parts next to the outfit (main.lua passes the hidden / 0-bone ones): watched,
+-- not part of the costume, so the same outfit has the same keys whether or not the game left them there
+local baseBody = mesh("/Game/WuChang/WuChang_Base_Body.WuChang_Base_Body", { "Body" })
+local jacket = mesh("/Game/WuChang/WUCH_NvJuan_Jacket.WUCH_NvJuan_Jacket", { "Cloth" })
+local hiddenComp = comp("NODE_AddSkeletalMeshComponent-13_0", baseBody, 0)
+local wu, wuWatch = t:costume_of(wearing(hiddenComp, comp("NODE_AddSkeletalMeshComponent-13_4", jacket)), { [hiddenComp] = true })
+local wuPlain = t:costume_of(wearing(comp("NODE_AddSkeletalMeshComponent-13_10", jacket)))
+check(wu and wu.meshes == "WUCH_NvJuan_Jacket" and wu.key == wuPlain.key, "hidden / 0-bone meshes are not part of a costume: " .. tostring(wu and wu.meshes))
+check(#wuWatch == 2, "hidden meshes are still watched: " .. #wuWatch)
+check(t:costume_of(wearing(hiddenComp), { [hiddenComp] = true }) == nil, "only hidden meshes: no costume")
+local ws = C.new({ helpers = helpers })
+ws:observe(wearing(hiddenComp, comp("Jacket", jacket)), 0, { [hiddenComp] = true })
+check(ws:tick(C.SETTLE_MS) and ws.current.key == wuPlain.key, "observe passes the hidden meshes on")
+
 -- nothing that counts: no costume
 check(t:costume_of(wearing(comp("Face", face), comp("Hair", hair))) == nil and t:costume_of({}) == nil, "no costume meshes, no costume")
 

@@ -109,7 +109,7 @@ local function obj(fullName, fields)
         self._k2 = self._k2 + 1
         local list = {}
         for _, c in ipairs(allComps) do
-            if c._valid and (c._owner or c.GetOuter()) == self then list[#list + 1] = c end
+            if c._valid and not (c.IsBeingDestroyed and c:IsBeingDestroyed()) and (c._owner or c.GetOuter()) == self then list[#list + 1] = c end
         end
         return { ForEach = function(_, fn) for i, c in ipairs(list) do fn(i - 1, { get = function() return c end }) end end }
     end
@@ -265,6 +265,7 @@ end
 local project = mode == "gon" and "D:\\Steam Games\\steamapps\\common\\GON God Of Nothing\\Roku3"
     or (mode == "sb" or mode == "sbnew" or mode == "sbon") and "D:\\Steam Games\\steamapps\\common\\StellarBlade\\SB"
     or (mode == "polaris" or mode == "tekkenedit" or mode == "tekkenjson") and "C:\\Program Files (x86)\\Steam\\steamapps\\common\\TEKKEN 8\\Polaris"
+    or mode == "wuchang" and "D:\\Steam Games\\steamapps\\common\\Wuchang Fallen Feathers\\Project_Plague"
     or "C:\\Games\\Some Game\\SomeGame"
 local scriptPath = project .. "\\Binaries\\Win64\\ue4ss\\Mods\\UUEPBS\\Scripts\\main.lua"
 debug.getinfo = function() return { source = "@" .. scriptPath } end
@@ -403,7 +404,7 @@ if mode == "polaris" and os.getenv("UUEPBS_MAKE_FIXTURE") then
     realPrint("fixture written: " .. FIXTURE)
     os.exit(0)
 end
-local profilePath = work .. "/Scripts/GameProfiles/" .. (mode == "gon" and "Roku3" or (mode == "sb" or mode == "sbnew" or mode == "sbon") and "SB" or (mode == "polaris" or mode == "tekkenedit" or mode == "tekkenjson") and "Polaris" or "SomeGame") .. ".json"
+local profilePath = work .. "/Scripts/GameProfiles/" .. (mode == "gon" and "Roku3" or (mode == "sb" or mode == "sbnew" or mode == "sbon") and "SB" or (mode == "polaris" or mode == "tekkenedit" or mode == "tekkenjson") and "Polaris" or mode == "wuchang" and "Project_Plague" or "SomeGame") .. ".json"
 if mode == "generic" then
     local p = assert(json.decode(assert(read(profilePath), "profile file created on first run")))
     check(p.Project == "SomeGame" and p.Target == "" and p.PrimaryComponent == "" and p.SameSkeletonOnly == true, "new profile from Default")
@@ -438,6 +439,13 @@ do
         check(p.Game == "Stellar Blade" and type(p.Features) == "table" and p.Features.SceneCopyWatchNew == false
             and type(p.Hook) == "table" and p.Hook.Slot == 303, "ready-made Stellar Blade profile written:\n" .. read(profilePath))
         check(log:find("game profile settings over config.lua: SceneCopyWatchNew = false", 1, true), "ready-made Features applied:\n" .. log)
+    elseif mode == "wuchang" then
+        -- Wuchang: the first costume counts after 3 s, not config.lua's 30 s (tuned for Stellar Blade's save loads)
+        local p = assert(json.decode(assert(read(profilePath), "Wuchang profile written")))
+        check(p.Game == "WUCHANG: Fallen Feathers" and type(p.Features) == "table" and p.Features.CostumeLoadHoldMs == 3000,
+            "ready-made Wuchang profile written:\n" .. read(profilePath))
+        check(cfg.CostumeLoadHoldMs == 3000 and log:find("game profile settings over config.lua: CostumeLoadHoldMs = 3000", 1, true),
+            "Wuchang's CostumeLoadHoldMs over config.lua's:\n" .. log)
     else
         check(cfg.SceneCopyWatchNew == false and not log:find("game profile settings over config.lua", 1, true), "no Features, config.lua as it is")
     end
@@ -707,6 +715,8 @@ local k2First = drvActor._k2
 for _ = 1, 30 do loop() end -- 12 s
 if costumeTimes then
     check(mode ~= "gon" or (read(work .. "/native/bridge_in.txt") or ""):find("\ncostume\t"), "CostumeLoadHoldMs = 5000: reported while the player still settles")
+elseif mode == "wuchang" then
+    check((read(work .. "/native/bridge_in.txt") or ""):find("\ncostume\t"), "Wuchang (CostumeLoadHoldMs = 3000): reported while the player still settles")
 else
     check(not (read(work .. "/native/bridge_in.txt") or ""):find("\ncostume\t"), "no costume reported while the player settles")
 end
@@ -1756,6 +1766,25 @@ if mode == "gon" then
     s = run_peer(7, 4, "auto", 5, "dll1", 0, "-", "-", "-")
     local p3, k3 = costume_of(s)
     check(p3 == p0 and k3 == k0, "the first costume again, same keys:\n" .. s)
+    -- Wuchang: an outfit change destroys the outfit's components and makes new ones. A destroyed component
+    -- stays a valid object, with its name and mesh, until the engine's garbage collection (about a minute):
+    -- IsBeingDestroyed tells it is gone
+    local shawlComp = comp("ScarfMesh_1", actor, shawl, { "root", "scarf_01" }, { -1, 0 }, true)
+    allComps[#allComps + 1] = shawlComp
+    -- and leaves empty base body parts on the character, hidden: not part of the costume
+    local baseMesh = obj("SkeletalMesh /Game/ROKUv3/Clothes/SK_Base_Pants.SK_Base_Pants", { Skeleton = otherSkeleton })
+    local baseComp = comp("NODE_AddSkeletalMeshComponent-13_2", actor, baseMesh, { "root", "pants_01" }, { -1, 0 }, true)
+    baseComp.IsVisible = function() baseComp._vis = baseComp._vis + 1; return false end
+    allComps[#allComps + 1] = baseComp
+    scarf.IsBeingDestroyed = function() return true end
+    for _ = 1, 16 do loop() end
+    s = run_peer(7, 4, "auto", 5, "dll1", 0, "-", "-", "-")
+    local p5, _, _, meshes5 = costume_of(s)
+    check(p5 ~= p0 and meshes5:find("SK_Shawl", 1, true) and not meshes5:find("SK_Scarf", 1, true),
+        "a destroyed costume component (valid until garbage collection) counts as gone:\n" .. s)
+    check(not meshes5:find("SK_Base_Pants", 1, true), "hidden meshes are not part of the costume: " .. meshes5)
+    shawlComp._valid = false
+    baseComp._valid = false
     scarf._valid = false
     for _ = 1, 16 do loop() end
 end

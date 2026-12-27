@@ -208,6 +208,14 @@ M = [
      "        for _, r in ipairs({}) do\n            if not still(r.comp, r.full) or r.meshAddr ~= mesh_prop(r.comp) then\n                queue_key(PLAYER_KEY)"),
     ("costumes: costume fingerprint ignored",
      "        prints[#prints + 1] = p.path .. \"|\" .. p.fp", "        prints[#prints + 1] = p.path", "uuepbs_costumes.lua"),
+    ("costumes: destroyed components (valid until garbage collection) still watched",
+     "    return not (ok and gone == true)\n", "    return true\n"),
+    ("costumes: hidden meshes part of the costume",
+     "                if not seen[path] and not (hidden and hidden[comp]) then", "                if not seen[path] then", "uuepbs_costumes.lua"),
+    ("costumes: hidden meshes not passed on",
+     "            late.costume:observe(e.comps, os.clock() * 1000.0, e.hidden)", "            late.costume:observe(e.comps, os.clock() * 1000.0)"),
+    ("costumes: Wuchang's CostumeLoadHoldMs gone",
+     "        Features = { CostumeLoadHoldMs = 3000 },\n", "\n"),
     ("2.8.1: profile writer drops nested objects",
      "    elseif type(v) == \"table\" and #v == 0 and next(v) ~= nil then", "    elseif false then", "uuepbs_json.lua"),
 ]
@@ -229,7 +237,7 @@ try:
         with open(os.path.join(target, fname), "w", encoding="utf-8") as f:
             f.write(text.replace(old, new))
         caught = None
-        for mode in ["gon", "gon+times", "sb", "sbon", "sbnew", "generic", "nodir", "broken", "legacy", "polaris", "tekkenjson", "tekkenedit", "nobody", "names"]:
+        for mode in ["gon", "gon+times", "sb", "sbon", "sbnew", "generic", "nodir", "broken", "legacy", "polaris", "tekkenjson", "tekkenedit", "nobody", "names", "wuchang"]:
             env = dict(os.environ)
             if mode.endswith("+times"):  # the per-costume timings turned down (lua_harness.lua)
                 env["UUEPBS_COSTUME_TIMES"] = "1"
